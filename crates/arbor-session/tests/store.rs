@@ -288,6 +288,7 @@ fn rewinding_resets_the_worktree_and_records_the_rewind() {
         },
         Event::WorkUnitPassed {
             id: arbor_core::WorkUnitId(1),
+            model: None,
         },
         Event::WorkUnitCommitted {
             id: arbor_core::WorkUnitId(1),

@@ -16,7 +16,7 @@ pub use revision::{
     WorkUnitFailure,
 };
 pub use rewind::{RewindPoint, rewind_points};
-pub use session::{ApplyError, Effect, Phase, Session};
+pub use session::{ApplyError, Effect, Phase, Session, StrongerWriter};
 pub use types::{
     ASSUMPTION_PREFIX, ClarificationMode, CommitOrigin, LeftoverMarker, Plan, Priority, Replan,
     Request, SessionCommit, Snippet, Task, Tier, WorkUnit, WorkUnitId, assumptions_in,

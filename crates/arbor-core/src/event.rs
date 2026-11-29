@@ -38,9 +38,10 @@ pub enum Event {
     SkeletonCommitted {
         commit: Option<String>,
     },
-    /// The Writer's code was spliced and its Work Unit's Checks passed.
     WorkUnitPassed {
         id: WorkUnitId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     /// The Writer failed its Work Unit: it used up its retries, or sent a Missing Response.
     WorkUnitFailed {
@@ -82,6 +83,15 @@ pub enum Event {
     RevisionDiscarded,
     /// At the escalation Checkpoint, the Human Operator sends the failed Task to the Planner.
     ReplanRequested,
+    RetryWithHint {
+        tier: Tier,
+        hint: String,
+    },
+    StrongerWriterRequested {
+        model: String,
+    },
+    TaskSkipped,
+    SessionAborted,
     ReplanSubmitted {
         replan: Replan,
     },
