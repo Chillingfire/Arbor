@@ -37,10 +37,11 @@ one mechanism:
   last run stopped, and a resumed run adds to the same log.
 - Rewind: replay up to an earlier Checkpoint. A `Rewound` event records it, and the events after
   that Checkpoint stay in the log as the abandoned transcript.
+- The Session browser: every Session's status, phase and cost are derived from its log.
 
-`Session::replay` rebuilds a Session from a list of events, and resume and rewind call it.
-`rewind_points` in `arbor-core/src/rewind.rs` lists the Checkpoints a Session can be rewound to.
-`arbor-core/src/log.rs` reads and writes the log. A torn final line, written by a crash before it was flushed, is dropped on read,
+`Session::replay` rebuilds a Session from a list of events, and resume, rewind and the Session
+browser all call it. `rewind_points` in `arbor-core/src/rewind.rs` lists the Checkpoints a Session
+can be rewound to. `arbor-core/src/log.rs` reads and writes the log. A torn final line, written by a crash before it was flushed, is dropped on read,
 because its event was never shown.
 
 The trade is that every new state change must be modelled as an event. Adding a feature usually

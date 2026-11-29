@@ -36,9 +36,9 @@ flowchart LR
 ```
 
 A run is a Session, which works on its own branch and worktree. Each Session writes an append-only
-event log, and every state change is an event. Cost accounting reads straight off the log today;
-resume and rewind are planned, and the log is built so both can be added by replaying it. Work stops
-at a Checkpoint whenever the operator needs to approve, edit or reject a Tier's output.
+event log, and every state change is an event. Cost accounting, resume and rewind all read
+straight off the log by replaying it, and the Session browser (`b`) lists the stored Sessions to
+resume, rewind or delete. Work stops at a Checkpoint whenever the operator needs to approve, edit or reject a Tier's output.
 
 Work Units are located in code by Marker comments, so Arbor works in any language:
 
@@ -87,6 +87,18 @@ Arbor reads a per-operator user config (`~/.config/arbor/config.toml`, or
 models for each Tier, the Checks, the Writer Cap, the Budget Cap and Clarification Mode all live
 there. The OpenRouter API key comes from `OPENROUTER_API_KEY` or the user config, never from
 `arbor.toml`. Every setting is listed in [Configuration](docs/architecture/10-configuration.md).
+
+## Sessions
+
+Each Session keeps its event log and worktree in `.arbor/sessions/<id>/`. Press `b` in the TUI to
+browse them: each shows its status, cost, age, whether its branch still holds Markers, and how long
+until it is pruned. From there you can inspect, resume, rewind to a Checkpoint, or delete one.
+Delete is the only way Arbor deletes a Session branch, and it asks first, naming the branch.
+
+On startup Arbor prunes Sessions whose last event is older than `retention_days`: their folder and
+worktree are removed, their `arbor/*` branch is always kept, and a Session whose worktree has
+uncommitted changes is skipped with a warning. The default is **30 days**. Set `retention_days` in
+`arbor.toml` or in the user config (`arbor.toml` wins); `0` keeps Sessions forever.
 
 ## Keep Markers out of the mainline
 

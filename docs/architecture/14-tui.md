@@ -35,6 +35,7 @@ flowchart TB
   Clarification Mode and the models.
 
 Keys move focus with Tab, scroll with the arrows, fold Tasks with left and right, and quit with `q`.
+`b` opens the Session browser.
 On the Tree pane, left and right fold and unfold a Task; on the Detail pane, they switch its Spec,
 Transcript and Diff tabs (`arbor-tui/src/input.rs`). The key hints for the focused pane sit under
 the prompt.
@@ -63,6 +64,25 @@ Tier's questions.
 
 Esc hides a modal so the operator can look around the Session, and `c` brings it back. The confirm
 keys differ from the keys that ask, so a stray or doubled key press cannot stop a Session.
+
+## The Session browser
+
+`b` opens the Session browser, a list of every stored Session, newest first. Each row shows the
+status, how long ago the last event was, the time until startup pruning removes it, the cost, the
+Markers left at the branch tip and the branch. At startup Arbor prunes the Sessions past
+`retention_days` and notes how many Sessions can be resumed.
+
+- Up and down, or `k` and `j`, move the selection. `Esc`, `b` or `q` closes the browser.
+- Enter inspects the Session: its tree and event log are shown without running it.
+- `r` resumes a Session. Resuming redoes its unfinished step from the last commit, so when its
+  worktree has uncommitted changes Arbor asks first, and Ctrl+R discards them and resumes. A
+  running Session, or one whose log cannot be replayed, can be neither resumed nor rewound. A
+  Session that finished or stopped at the Budget Cap can only be rewound.
+- `w` lists the Checkpoints a Session can be rewound to. Up and down and Enter pick one, and Ctrl+R
+  rewinds the worktree to it and resumes. The work done since is discarded, and the event log keeps
+  its transcript.
+- `d` deletes a Session and its branch after a Ctrl+D confirmation. A running Session cannot be
+  deleted.
 
 ## The Session behind the screen
 

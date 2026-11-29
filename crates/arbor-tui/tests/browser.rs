@@ -4,7 +4,8 @@ use arbor_config::ClarificationMode;
 use arbor_core::{Phase, RewindPoint, Usd};
 use arbor_session::{SessionFolder, SessionStatus, SessionSummary};
 use arbor_tui::{
-    BrowserOutcome, SessionBrowser, SessionView, StatusInfo, UiState, draw, duration_label,
+    BrowserOutcome, KeyOutcome, SessionBrowser, SessionView, StatusInfo, UiState, draw,
+    duration_label,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -85,6 +86,43 @@ fn each_session_shows_status_age_time_until_pruned_cost_markers_and_branch() {
     ] {
         assert!(shown.contains(expected), "missing {expected:?}:\n{shown}");
     }
+}
+
+#[test]
+fn b_opens_the_browser_and_esc_closes_it() {
+    let mut ui_state = UiState::default();
+    let view = SessionView::new();
+    assert_eq!(
+        ui_state.handle_key(key(KeyCode::Char('b')), &view),
+        KeyOutcome::OpenBrowser
+    );
+    ui_state.browser = Some(browser());
+    assert_eq!(
+        ui_state.handle_key(key(KeyCode::Esc), &view),
+        KeyOutcome::Handled
+    );
+    assert_eq!(ui_state.browser, None);
+}
+
+#[test]
+fn delete_asks_first_naming_the_branch() {
+    let mut browser = browser();
+    assert_eq!(browser.handle_key(key(KeyCode::Char('d'))), None);
+    let mut ui_state = UiState {
+        browser: Some(browser.clone()),
+        ..UiState::default()
+    };
+    let shown = screen(&ui_state);
+    assert!(shown.contains("its branch arbor/cancelled?"), "{shown}");
+    assert_eq!(
+        ui_state.handle_key(key(KeyCode::Char('d')), &SessionView::new()),
+        KeyOutcome::Handled
+    );
+
+    assert_eq!(
+        browser.handle_key(ctrl('d')),
+        Some(BrowserOutcome::Delete(folder("2-cancelled")))
+    );
 }
 
 #[test]

@@ -72,5 +72,7 @@ The classification is tested with a fake `gh`, so no network is needed.
 ## What the operator keeps
 
 The mainline and the operator's checkout are never touched. The Session branch is kept even when a
-run stops early, so the work can be resumed or inspected. When a Session ends without finishing,
+run stops early, so the work can be resumed, rewound or inspected in the Session browser. Pruning
+an old Session removes its worktree and keeps the branch. Only the operator's Delete removes a
+branch, and only a branch under `arbor/`. When a Session ends without finishing,
 Arbor warns about the Markers left in the branch; see [Markers and the mainline](13-markers-and-mainline.md).

@@ -855,6 +855,7 @@ fn key_hints(focus: Focus) -> &'static [(&'static str, &'static str)] {
             ("↑↓", "move"),
             ("←→", "fold"),
             ("/", "prompt"),
+            ("b", "sessions"),
             ("q", "quit"),
         ],
         Focus::Detail => &[
