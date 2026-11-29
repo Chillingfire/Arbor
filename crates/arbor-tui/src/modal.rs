@@ -13,6 +13,9 @@ use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
 use std::cell::Cell;
 
 use crate::escalation::{HintDraft, escalation_hints, escalation_lines};
+use crate::finish::{
+    PULL_REQUEST_HINTS, finish_hints, finish_lines, pull_request_key, pull_request_lines,
+};
 use crate::ui::{ACCENT, BAR, FAINT, MUTED, YELLOW};
 
 /// What a key in a modal asks for, beyond changing the modal itself.
@@ -45,6 +48,7 @@ pub struct CheckpointModal {
     pub budget_cap_suggested: bool,
     pub hint_draft: Option<HintDraft>,
     pub confirming: Option<Decision>,
+    pub squash: bool,
     pub scroll: ModalScroll,
 }
 
@@ -141,6 +145,7 @@ impl Modal {
             budget_cap_suggested: true,
             hint_draft: None,
             confirming: None,
+            squash: true,
             scroll: ModalScroll::default(),
         }))
     }
@@ -197,6 +202,8 @@ impl CheckpointModal {
         match self.checkpoint {
             Checkpoint::Escalation { .. } => return self.escalation_key(key),
             Checkpoint::Markers { .. } => return markers_key(key),
+            Checkpoint::Finish { .. } => return self.finish_key(key),
+            Checkpoint::OpenPullRequest { .. } => return pull_request_key(key),
             Checkpoint::Budget { spent, .. } => return self.budget_key(key, spent),
             _ => {}
         }
@@ -489,6 +496,12 @@ fn checkpoint_hints(checkpoint_modal: &CheckpointModal) -> Vec<(&'static str, &'
     if let Checkpoint::Escalation { .. } = checkpoint_modal.checkpoint {
         return escalation_hints(checkpoint_modal);
     }
+    if let Checkpoint::Finish { .. } = checkpoint_modal.checkpoint {
+        return finish_hints(checkpoint_modal);
+    }
+    if let Checkpoint::OpenPullRequest { .. } = checkpoint_modal.checkpoint {
+        return PULL_REQUEST_HINTS.to_vec();
+    }
     let hints: &[(&str, &str)] = if let Checkpoint::Markers { .. } = checkpoint_modal.checkpoint {
         &[
             ("a", "approve as they are"),
@@ -559,7 +572,8 @@ fn checkpoint_content(checkpoint_modal: &CheckpointModal) -> ModalContent {
             lines
         }
         Checkpoint::Markers { remaining } => marker_lines(remaining),
-        Checkpoint::Finish { .. } | Checkpoint::OpenPullRequest { .. } => Vec::new(),
+        Checkpoint::Finish { .. } => finish_lines(checkpoint_modal),
+        Checkpoint::OpenPullRequest { .. } => pull_request_lines(&checkpoint_modal.checkpoint),
         Checkpoint::Budget { cap, spent } => {
             let lines = budget_lines(*cap, *spent, &checkpoint_modal.budget_cap_text);
             focus = Some(BUDGET_CAP_LINE);
@@ -642,11 +656,8 @@ const CHECK_OUTPUT_LINES: usize = 8;
 /// More Markers than this are counted, not listed.
 const LISTED_MARKERS: usize = 12;
 
-fn marker_lines(remaining: &[LeftoverMarker]) -> Vec<Line<'static>> {
-    let mut lines = vec![
-        Line::raw("The branch's commits still hold Markers, so the Session can't finish yet."),
-        Line::default(),
-    ];
+pub(crate) fn marker_list_lines(remaining: &[LeftoverMarker]) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
     for marker in remaining.iter().take(LISTED_MARKERS) {
         lines.push(Line::from(vec![
             Span::styled(
@@ -662,9 +673,18 @@ fn marker_lines(remaining: &[LeftoverMarker]) -> Vec<Line<'static>> {
             Style::new().fg(MUTED),
         ));
     }
+    lines
+}
+
+fn marker_lines(remaining: &[LeftoverMarker]) -> Vec<Line<'static>> {
+    let mut lines = vec![
+        Line::raw("The branch's commits still hold Markers, so the Session can't finish yet."),
+        Line::default(),
+    ];
+    lines.extend(marker_list_lines(remaining));
     lines.push(Line::default());
     for option in [
-        "a  Approve them as they are, e.g. fixtures or docs that only look like Markers.",
+        "a  Approve them as they are, e.g. fixtures or docs that only look like Markers. A merge or push still refuses them.",
         "f  Remove them yourself in the worktree; Arbor commits that and checks again.",
         "s  Stop here, keeping the branch and worktree.",
     ] {

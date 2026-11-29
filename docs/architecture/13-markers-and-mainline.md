@@ -35,8 +35,18 @@ where the check looks; it can never switch the check off everywhere.
 When every Task is done, the Session checks the branch's committed diff for leftover Markers. A line
 that only mentions `ARBOR:`, for example in a doc or a constant, is not a leftover. If any remain,
 the Session cannot finish. The operator either removes them and Arbor checks again, approves them as
-they are, or stops. This check ignores the allowlist, because a leftover Marker in a Work Unit's own
+they are, or stops. Approving lets the Session reach the Finish Checkpoint, where only keeping the
+branch is allowed while Markers remain (see below). This check ignores the allowlist, because a leftover Marker in a Work Unit's own
 file is exactly what it is looking for.
+
+## Before a merge or push
+
+The Finish Checkpoint scans the tree of the branch tip for Marker lines, with the Marker Allowlist
+taken from the mainline's tip, not from the branch, so a branch cannot allowlist its own Markers. It
+lists what it finds. A merge is refused while any remain, and a push or pull request is refused on
+the commit about to be pushed. The scan runs again right before each remote step, the push and, separately, the pull request. Approving Markers
+at the Marker Checkpoint does not pass them through; the operator removes them, or names their files
+in the mainline's allowlist, or keeps the branch.
 
 ## `arbor check-markers`
 
