@@ -479,6 +479,8 @@ fn checkpoint_title(checkpoint: &Checkpoint) -> String {
         Checkpoint::Escalation { task, .. } => format!("Escalation · Task {}", task + 1),
         Checkpoint::Replan { task, .. } => format!("Replan Checkpoint · Task {}", task + 1),
         Checkpoint::Markers { .. } => "Marker Checkpoint".to_owned(),
+        Checkpoint::Finish { .. } => "Finish Checkpoint".to_owned(),
+        Checkpoint::OpenPullRequest { .. } => "Pull Request Checkpoint".to_owned(),
         Checkpoint::Budget { .. } => "Budget Checkpoint".to_owned(),
     }
 }
@@ -557,6 +559,7 @@ fn checkpoint_content(checkpoint_modal: &CheckpointModal) -> ModalContent {
             lines
         }
         Checkpoint::Markers { remaining } => marker_lines(remaining),
+        Checkpoint::Finish { .. } | Checkpoint::OpenPullRequest { .. } => Vec::new(),
         Checkpoint::Budget { cap, spent } => {
             let lines = budget_lines(*cap, *spent, &checkpoint_modal.budget_cap_text);
             focus = Some(BUDGET_CAP_LINE);

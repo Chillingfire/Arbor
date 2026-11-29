@@ -48,6 +48,7 @@ fn happy_path_runs_plan_scaffold_write_to_done() {
             },
             Event::TaskChecksPassed,
             Event::MarkersChecked { remaining: vec![] },
+            Event::BranchKept,
         ],
     );
     assert_eq!(
@@ -66,6 +67,7 @@ fn happy_path_runs_plan_scaffold_write_to_done() {
             Effect::CommitWorkUnit { id: WorkUnitId(1) },
             Effect::RunTaskChecks { task: 0 },
             Effect::CheckMarkers,
+            Effect::ShowFinishCheckpoint,
             Effect::EndSession,
         ]
     );

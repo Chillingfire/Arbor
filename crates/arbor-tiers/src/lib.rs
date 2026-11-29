@@ -37,7 +37,7 @@ pub use init::{
 };
 pub use marker_allowlist::{AllowlistError, BroadPattern, MARKER_ALLOWLIST_FILE, MarkerAllowlist};
 pub use marker_scan::{
-    MarkerLine, ScanError, allowlist_at, broad_allowlist_patterns, scan_markers,
+    MarkerLine, ScanError, allowlist_at, broad_allowlist_patterns, markers_at_commit, scan_markers,
 };
 pub use planner::{PlannerRun, Rejection, SUBMIT_PLAN, validate_plan};
 pub use replan::{ReplanRun, SUBMIT_REPLAN, validate_replan};

@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use arbor_git::{GitError, LineMatch, Repo, TreeSource};
+use arbor_git::{CommitId, GitError, LineMatch, Mainline, Repo, TreeSource, Worktree};
 
 use crate::marker_allowlist::{
     AllowlistError, BroadPattern, MARKER_ALLOWLIST_FILE, MarkerAllowlist,
@@ -80,6 +80,18 @@ pub fn scan_markers(
         .filter(|candidate| is_marker_line(&candidate.text) && !allowlist.allows(&candidate.file))
         .map(marker_line)
         .collect())
+}
+
+pub fn markers_at_commit(
+    worktree: &Worktree,
+    commit: &CommitId,
+    mainline: &Mainline,
+) -> Result<Vec<MarkerLine>, ScanError> {
+    scan_markers(
+        &Repo::open(worktree.path())?,
+        &TreeSource::Revision(commit.to_string()),
+        Some(&mainline.start_point()),
+    )
 }
 
 /// The Marker Allowlist committed at `commit`; empty when it has none.

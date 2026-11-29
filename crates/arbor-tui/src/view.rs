@@ -2,8 +2,8 @@
 //! keeps only the current Task's Work Units, so the tree's history is built here.
 
 use arbor_core::{
-    ApplyError, Event, Phase, Plan, RunOutcome, Session, Task, Tier, WorkUnit, WorkUnitFailure,
-    WorkUnitId,
+    ApplyError, Event, Phase, Plan, PullRequestOutcome, RunOutcome, Session, Task, Tier, WorkUnit,
+    WorkUnitFailure, WorkUnitId,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -321,7 +321,10 @@ impl SessionView {
         let phase = self.session.phase();
         let done = matches!(
             phase,
-            Phase::Done | Phase::CheckingMarkers | Phase::MarkerCheckpoint { .. }
+            Phase::Done
+                | Phase::CheckingMarkers
+                | Phase::MarkerCheckpoint { .. }
+                | Phase::FinishCheckpoint
         );
         let current = phase_task(phase);
         let writing = matches!(phase, Phase::Writing { .. });
@@ -458,6 +461,33 @@ pub fn describe(event: &Event) -> String {
             format!("{} left in the branch", counted(remaining.len(), "Marker"))
         }
         Event::MarkersApproved => "Remaining Markers approved".to_owned(),
+        Event::BranchKept => "Branch kept".to_owned(),
+        Event::MergedIntoMainline {
+            mainline,
+            commit,
+            squashed,
+        } => format!(
+            "Merged into {mainline} as {}{}",
+            short(commit),
+            if *squashed { ", squashed" } else { "" }
+        ),
+        Event::BranchPushed {
+            commit,
+            squashed,
+            pull_request,
+        } => {
+            let pushed = format!(
+                "Pushed {}{}",
+                short(commit),
+                if *squashed { ", squashed" } else { "" }
+            );
+            match pull_request {
+                PullRequestOutcome::Opened { url } => format!("{pushed} and opened {url}"),
+                PullRequestOutcome::NotOpened { reason } => {
+                    format!("{pushed}; the pull request wasn't opened: {reason}")
+                }
+            }
+        }
         Event::UsageRecorded { tier, usage } => format!(
             "{tier:?} call: {} in / {} out tokens, ${:.4}",
             tokens(usage.input_tokens),
@@ -543,12 +573,22 @@ pub fn event_tone(event: &Event) -> Tone {
         Event::ScaffoldChecksPassed
         | Event::TaskChecksPassed
         | Event::WorkUnitPassed { .. }
-        | Event::WorkUnitCommitted { .. } => Tone::Success,
+        | Event::WorkUnitCommitted { .. }
+        | Event::BranchKept
+        | Event::MergedIntoMainline { .. } => Tone::Success,
+        Event::BranchPushed {
+            pull_request: PullRequestOutcome::Opened { .. },
+            ..
+        } => Tone::Success,
         Event::WorkUnitFailed { .. }
         | Event::TaskChecksFailed { .. }
         | Event::RevisionRejected { .. }
         | Event::SessionStopped
         | Event::SessionAborted
+        | Event::BranchPushed {
+            pull_request: PullRequestOutcome::NotOpened { .. },
+            ..
+        }
         | Event::RunEnded {
             outcome: RunOutcome::Failed { .. },
         } => Tone::Failure,

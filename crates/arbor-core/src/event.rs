@@ -110,6 +110,17 @@ pub enum Event {
     /// The Human Operator approved the remaining Markers as they are, e.g. because they are
     /// fixtures or docs that only look like Markers. The Session finishes.
     MarkersApproved,
+    BranchKept,
+    MergedIntoMainline {
+        mainline: String,
+        commit: String,
+        squashed: bool,
+    },
+    BranchPushed {
+        commit: String,
+        squashed: bool,
+        pull_request: PullRequestOutcome,
+    },
     /// One LLM call finished and its provider reported this usage. Recorded for every call,
     /// including calls redone after a resume, since each one was paid for. Written after the
     /// call's outcome events, so a call that reaches the Budget Cap still lands its result.
@@ -138,4 +149,11 @@ pub enum Event {
 pub enum RunOutcome {
     Cancelled,
     Failed { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PullRequestOutcome {
+    Opened { url: String },
+    NotOpened { reason: String },
 }
