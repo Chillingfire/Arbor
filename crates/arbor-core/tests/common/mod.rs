@@ -79,5 +79,6 @@ pub fn full_session_events() -> Vec<arbor_core::Event> {
         },
         Event::TaskChecksPassed,
         Event::MarkersChecked { remaining: vec![] },
+        Event::BranchKept,
     ]
 }

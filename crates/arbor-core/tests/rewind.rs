@@ -125,6 +125,12 @@ fn every_checkpoint_with_restorable_files_is_a_rewind_point() {
                 head: None,
                 reviewed_edits: None,
             },
+            RewindPoint {
+                event_count: 15,
+                phase: Phase::FinishCheckpoint,
+                head: Some("c2".into()),
+                reviewed_edits: None,
+            },
         ]
     );
 }
@@ -160,7 +166,7 @@ fn points_rewound_away_from_stay_listed_and_the_rewind_adds_none() {
     let mut events = full_session_events();
     events.push(Event::Rewound { event_count: 2 });
     let points = rewind_points(&events).unwrap();
-    assert_eq!(points.len(), 3);
+    assert_eq!(points.len(), 4);
     assert_eq!(points[2].head, None);
 
     events.push(Event::CheckpointRejected {
@@ -170,8 +176,8 @@ fn points_rewound_away_from_stay_listed_and_the_rewind_adds_none() {
         plan: plan(&["Other"]),
     });
     let points = rewind_points(&events).unwrap();
-    assert_eq!(points.len(), 4);
-    assert_eq!(points[3].event_count, events.len());
+    assert_eq!(points.len(), 5);
+    assert_eq!(points[4].event_count, events.len());
 }
 
 #[test]

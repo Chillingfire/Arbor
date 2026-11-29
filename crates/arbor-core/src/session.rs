@@ -96,6 +96,7 @@ pub enum Effect {
     /// cap is raised, the phase's own effect comes back; if it is the `Run*` effect of a run that
     /// was cut off between calls, the runner continues that run rather than restarting it.
     ShowBudgetCheckpoint,
+    ShowFinishCheckpoint,
     EndSession,
 }
 
@@ -173,6 +174,7 @@ pub enum Phase {
     MarkerCheckpoint {
         remaining: Vec<LeftoverMarker>,
     },
+    FinishCheckpoint,
     Done,
     /// The Human Operator stopped the Session at a budget Checkpoint.
     Stopped,
@@ -699,7 +701,7 @@ impl Session {
             }
             (Phase::CheckingMarkers, Event::MarkersChecked { remaining }) => {
                 if remaining.is_empty() {
-                    Phase::Done
+                    Phase::FinishCheckpoint
                 } else {
                     Phase::MarkerCheckpoint {
                         remaining: remaining.clone(),
@@ -710,7 +712,15 @@ impl Session {
                 self.record_optional_commit(commit, CommitOrigin::OperatorFix);
                 Phase::CheckingMarkers
             }
-            (Phase::MarkerCheckpoint { .. }, Event::MarkersApproved) => Phase::Done,
+            (Phase::MarkerCheckpoint { .. }, Event::MarkersApproved) => Phase::FinishCheckpoint,
+            (Phase::FinishCheckpoint, Event::OperatorFixed { commit }) => {
+                self.record_optional_commit(commit, CommitOrigin::OperatorFix);
+                Phase::FinishCheckpoint
+            }
+            (
+                Phase::FinishCheckpoint,
+                Event::BranchKept | Event::MergedIntoMainline { .. } | Event::BranchPushed { .. },
+            ) => Phase::Done,
             (phase, Event::UsageRecorded { tier, usage }) if is_live(phase) => {
                 self.usage.record(*tier, *usage);
                 phase.clone()
@@ -801,6 +811,7 @@ impl Session {
             Phase::MarkerCheckpoint { remaining } => Effect::ShowMarkerCheckpoint {
                 remaining: remaining.clone(),
             },
+            Phase::FinishCheckpoint => Effect::ShowFinishCheckpoint,
             Phase::Done | Phase::Stopped | Phase::Aborted => Effect::EndSession,
         };
         vec![effect]
@@ -1046,6 +1057,7 @@ pub(crate) fn is_rewind_target(phase: &Phase) -> bool {
             | Phase::EscalationCheckpoint { .. }
             | Phase::ReplanCheckpoint { .. }
             | Phase::MarkerCheckpoint { .. }
+            | Phase::FinishCheckpoint
     )
 }
 

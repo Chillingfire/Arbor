@@ -102,6 +102,9 @@ _Avoid_: User (in prompts), driver
 A pause where the Human Operator approves, edits, or rejects a Tier's output before work continues.
 _Avoid_: Gate, review step
 
+**Finish Checkpoint**:
+The Checkpoint after the last Task and the Marker check, where the Human Operator keeps the branch, merges it into the mainline, or pushes it, after which a separate question asks whether to open a pull request.
+
 **Clarification Mode**:
 Whether the Planner and Scaffolder ask the Human Operator about ambiguities (**Ask**) or make recorded assumptions (**Assume**).
 

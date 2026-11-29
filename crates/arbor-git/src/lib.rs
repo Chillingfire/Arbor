@@ -15,6 +15,7 @@ mod commit;
 mod github;
 mod grep;
 mod mainline;
+mod merge;
 mod repo;
 mod worktree;
 
@@ -22,7 +23,10 @@ pub use approval::RemoteApproval;
 pub use branch::{SessionBranch, is_session_branch};
 pub use command::GitError;
 pub use commit::{CommitId, CommitMessage};
-pub use github::{GhCli, GhOutput, GhRunner, IssueError, issue_request};
+pub use github::{
+    GhCli, GhOutput, GhRunner, IssueError, PullRequest, PullRequestError, gh_installed,
+    github_repository, issue_request, open_pull_request,
+};
 pub use grep::{LineMatch, TreeSource};
 pub use mainline::Mainline;
 pub use repo::{Fetch, Repo, SESSIONS_DIR};

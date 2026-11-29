@@ -803,6 +803,13 @@ fn decision_note(decision: &Decision) -> String {
         Decision::RetryWithStrongerWriter => "Sent the Work Unit to a stronger Writer.".to_owned(),
         Decision::Skip => "Skipped the Task.".to_owned(),
         Decision::Abort => "Aborted the Session.".to_owned(),
+        Decision::MergeIntoMainline { squash: true } => {
+            "Asked to merge the branch into the mainline as one commit.".to_owned()
+        }
+        Decision::MergeIntoMainline { squash: false } => {
+            "Asked to merge the branch into the mainline with a merge commit.".to_owned()
+        }
+        Decision::PushBranch { .. } => "Asked to push the branch.".to_owned(),
         Decision::Stop => "Stopped at the Checkpoint.".to_owned(),
         Decision::SetBudgetCap(Some(cap)) => {
             format!("Raised the Budget Cap to ${:.2}.", cap.dollars())
@@ -832,6 +839,7 @@ fn operator_step(effect: &Effect) -> String {
             remaining.len(),
             if remaining.len() == 1 { "" } else { "s" }
         ),
+        Effect::ShowFinishCheckpoint => "the Finish Checkpoint".to_owned(),
         Effect::ShowBudgetCheckpoint => "the Budget Checkpoint".to_owned(),
         _ => "the next step".to_owned(),
     }
@@ -951,5 +959,17 @@ mod tests {
             "Session finished with Tasks 2, 3 skipped; the branch lacks that part of the Request."
         );
         assert!(matches!(tone, Tone::Operator));
+    }
+
+    #[test]
+    fn the_notes_for_the_finish_choices_say_what_was_asked_not_that_it_happened() {
+        let merge_note = decision_note(&Decision::MergeIntoMainline { squash: true });
+        let push_note = decision_note(&Decision::PushBranch { squash: false });
+
+        assert_eq!(
+            merge_note,
+            "Asked to merge the branch into the mainline as one commit."
+        );
+        assert_eq!(push_note, "Asked to push the branch.");
     }
 }

@@ -2,8 +2,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use arbor_git::{Repo, TreeSource};
-use arbor_tiers::{MarkerLine, allowlist_at, scan_markers};
+use arbor_git::{CommitId, Repo, SessionBranch, TreeSource, Worktree};
+use arbor_tiers::{MarkerLine, allowlist_at, markers_at_commit, scan_markers};
 use tempfile::{TempDir, tempdir};
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -225,5 +225,95 @@ fn an_allowlist_that_allows_everything_fails_the_scan() {
             .to_string()
             .starts_with(".arbor-markers-allowed line 1: `**` would allow"),
         "{refused}"
+    );
+}
+
+fn session_branch_from(project: &Project) -> (Worktree, arbor_git::Mainline, TempDir) {
+    let repo = Repo::open(project.root()).unwrap();
+    let mainline = repo.mainline(None).unwrap();
+    let session_dir = tempdir().unwrap();
+    let worktree = repo
+        .create_worktree(
+            &mainline,
+            &SessionBranch::for_feature("work").unwrap(),
+            &session_dir.path().join("session"),
+        )
+        .unwrap();
+    git(worktree.path(), &["config", "user.name", "Test Operator"]);
+    git(
+        worktree.path(),
+        &["config", "user.email", "operator@example.com"],
+    );
+    git(worktree.path(), &["config", "commit.gpgsign", "false"]);
+    (worktree, mainline, session_dir)
+}
+
+fn commit_on_branch(worktree: &Worktree, files: &[(&str, &str)]) -> CommitId {
+    for (path, text) in files {
+        let path = worktree.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    git(worktree.path(), &["add", "--all"]);
+    git(worktree.path(), &["commit", "--quiet", "-m", "Work"]);
+    worktree.head().unwrap()
+}
+
+#[test]
+fn a_marker_at_the_branch_tip_is_found() {
+    let project = Project::new();
+    let (worktree, mainline, _session_dir) = session_branch_from(&project);
+    let tip = commit_on_branch(&worktree, &[("src/two.rs", MARKED)]);
+
+    let marker_lines = markers_at_commit(&worktree, &tip, &mainline).unwrap();
+
+    let found: Vec<String> = marker_lines.iter().map(MarkerLine::to_string).collect();
+    assert_eq!(
+        found,
+        [
+            "src/two.rs:2: // ARBOR:BEGIN WU-3",
+            "src/two.rs:4: // ARBOR:END WU-3"
+        ]
+    );
+}
+
+#[test]
+fn the_mainlines_allowlist_lets_a_marker_through() {
+    let project = Project::new();
+    project.write(
+        ".arbor-markers-allowed",
+        "tests/
+",
+    );
+    project.commit("Allow the fixtures");
+    let (worktree, mainline, _session_dir) = session_branch_from(&project);
+    let tip = commit_on_branch(&worktree, &[("tests/fixture.rs", MARKED)]);
+
+    assert!(
+        markers_at_commit(&worktree, &tip, &mainline)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn an_allowlist_added_only_on_the_branch_does_not() {
+    let project = Project::new();
+    let (worktree, mainline, _session_dir) = session_branch_from(&project);
+    let tip = commit_on_branch(
+        &worktree,
+        &[
+            (
+                ".arbor-markers-allowed",
+                "tests/
+",
+            ),
+            ("tests/fixture.rs", MARKED),
+        ],
+    );
+
+    assert_eq!(
+        markers_at_commit(&worktree, &tip, &mainline).unwrap().len(),
+        2
     );
 }

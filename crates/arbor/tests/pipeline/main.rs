@@ -4,6 +4,7 @@
 //! `fixture_client.rs` says how to record them again.
 
 mod escalation_options;
+mod finish;
 mod fixture_client;
 mod sample_repo;
 

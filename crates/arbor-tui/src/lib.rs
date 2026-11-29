@@ -3,6 +3,7 @@
 mod app;
 mod browser;
 mod escalation;
+mod finish;
 mod input;
 mod leaving;
 mod modal;

@@ -133,9 +133,9 @@ impl Worktree {
         Ok(hash)
     }
 
-    /// Pushes the Session branch, and nothing else, to a branch of the same name on `origin`.
+    /// Pushes `commit`, and nothing else, to a branch named like the Session branch on `origin`.
     /// This writes to the remote, so it uses up an approval the operator just gave (ADR-0006).
-    pub fn push(&self, approval: RemoteApproval) -> Result<(), GitError> {
+    pub fn push(&self, commit: &CommitId, approval: RemoteApproval) -> Result<(), GitError> {
         let _approval = approval;
         if !self.branch.starts_with(PREFIX) {
             return Err(GitError::Refused(format!(
@@ -143,8 +143,40 @@ impl Worktree {
                 self.branch
             )));
         }
-        let refspec = format!("refs/heads/{0}:refs/heads/{0}", self.branch);
+        let hash = self.verified(commit)?;
+        let refspec = format!("{hash}:refs/heads/{}", self.branch);
         git(&self.path, &["push", "--quiet", "origin", &refspec])?;
         Ok(())
+    }
+
+    pub fn origin_url(&self) -> Result<String, GitError> {
+        git(&self.path, &["remote", "get-url", "origin"])
+    }
+
+    pub fn squashed(
+        &self,
+        mainline: &Mainline,
+        message: &CommitMessage,
+    ) -> Result<CommitId, GitError> {
+        let fork_point = self.fork_point(mainline)?;
+        let author_date = git(&self.path, &["log", "-1", "--format=%aI", "HEAD"])?;
+        let committer_date = git(&self.path, &["log", "-1", "--format=%cI", "HEAD"])?;
+        let message_text = format!("{}\n", message.text());
+        let squashed = Git::new(
+            &self.path,
+            &[
+                "commit-tree",
+                "HEAD^{tree}",
+                "-p",
+                fork_point.as_str(),
+                "-F",
+                "-",
+            ],
+        )
+        .env("GIT_AUTHOR_DATE", &author_date)
+        .env("GIT_COMMITTER_DATE", &committer_date)
+        .input(message_text.as_bytes())
+        .text()?;
+        Ok(CommitId::from(squashed))
     }
 }

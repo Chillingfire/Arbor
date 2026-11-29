@@ -13,6 +13,7 @@ const SAMPLE_REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/s
 pub struct SampleRepo {
     /// Holds the operator's checkout and the Session worktree; both go when it drops.
     _dir: TempDir,
+    pub checkout: PathBuf,
     pub worktree: Worktree,
     pub mainline: Mainline,
     /// The `main` commit the Session branch started from.
@@ -40,6 +41,7 @@ impl SampleRepo {
             .unwrap();
         Self {
             _dir: dir,
+            checkout,
             worktree,
             mainline,
             start,
@@ -112,7 +114,7 @@ fn configure(dir: &Path) {
     }
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub fn git(dir: &Path, args: &[&str]) -> String {
     let git_output = Command::new("git")
         .args(args)
         .current_dir(dir)

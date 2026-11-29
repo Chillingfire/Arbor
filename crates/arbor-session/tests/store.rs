@@ -392,6 +392,7 @@ fn a_session_that_skipped_its_last_task_is_not_listed_as_plainly_finished() {
         Event::MarkersChecked {
             remaining: Vec::new(),
         },
+        Event::BranchKept,
     ]);
     project.session("Skip it", 1, &events, DAY);
 
