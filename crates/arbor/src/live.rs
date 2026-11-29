@@ -713,6 +713,7 @@ fn decision_note(decision: &Decision) -> String {
             )
         }
         Decision::Reject(feedback) => format!("Rejected the Checkpoint: {feedback}"),
+        Decision::EditPlan(_) => "Edited the Plan by hand.".to_owned(),
         Decision::Fixed => "Fixed it by hand; checking the fix.".to_owned(),
         Decision::Replan => "Sent the Task to the Planner.".to_owned(),
         Decision::Stop => "Stopped at the Checkpoint.".to_owned(),

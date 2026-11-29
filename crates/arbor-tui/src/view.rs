@@ -384,6 +384,9 @@ pub fn describe(event: &Event) -> String {
             "Planner submitted a Plan with {}",
             counted(plan.tasks.len(), "Task")
         ),
+        Event::PlanEdited { plan } => {
+            format!("Plan edited by hand: {}", counted(plan.tasks.len(), "Task"))
+        }
         Event::PlanApproved { task_order } => {
             format!("Plan approved: {}", counted(task_order.len(), "Task"))
         }
@@ -421,6 +424,7 @@ pub fn describe(event: &Event) -> String {
         Event::RevisionRejected { reason, .. } => {
             format!("Revision rejected: {}", first_line(reason))
         }
+        Event::ClarificationModeSet { mode } => format!("Clarification Mode switched to {mode:?}"),
         Event::RevisionCheckpointsSet { enabled } => format!(
             "Revision Checkpoints turned {}",
             if *enabled { "on" } else { "off" }
@@ -530,6 +534,7 @@ pub fn event_tone(event: &Event) -> Tone {
         } => Tone::Failure,
         Event::MarkersChecked { remaining } if !remaining.is_empty() => Tone::Failure,
         Event::PlanApproved { .. }
+        | Event::PlanEdited { .. }
         | Event::ScaffoldApproved
         | Event::RevisionApproved
         | Event::CheckpointRejected { .. }
@@ -538,6 +543,7 @@ pub fn event_tone(event: &Event) -> Tone {
         | Event::MarkersApproved
         | Event::BudgetCapSet { .. }
         | Event::RevisionCheckpointsSet { .. }
+        | Event::ClarificationModeSet { .. }
         | Event::RunEnded { .. }
         | Event::Rewound { .. } => Tone::Operator,
         _ => Tone::Progress,

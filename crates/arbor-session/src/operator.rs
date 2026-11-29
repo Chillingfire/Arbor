@@ -4,7 +4,9 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use arbor_core::{LeftoverMarker, Plan, Replan, Revision, RevisionCause, Tier, Usd, WorkUnit};
+use arbor_core::{
+    ClarificationMode, LeftoverMarker, Plan, Replan, Revision, RevisionCause, Tier, Usd, WorkUnit,
+};
 
 /// A future the Operator resolves once the Human Operator has decided, e.g. in a TUI modal.
 pub type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
@@ -60,6 +62,7 @@ pub enum Decision {
     ApproveTasks(Vec<usize>),
     /// The same Tier runs again with this feedback.
     Reject(String),
+    EditPlan(Plan),
     /// At an Escalation or Marker Checkpoint: the Human Operator fixed the work by hand in the
     /// worktree, so Arbor checks the fix and commits it.
     Fixed,
@@ -79,6 +82,10 @@ pub trait Operator {
     /// The answers to a Tier's clarifying questions, or `None` when nobody can answer them, which
     /// ends the run.
     fn answer<'a>(&'a mut self, tier: Tier, questions: &'a str) -> Pending<'a, Option<String>>;
+
+    fn clarification_mode_change(&mut self) -> Option<ClarificationMode> {
+        None
+    }
 }
 
 /// Approves every Checkpoint as it is and answers no questions, for runs nobody is watching, such
