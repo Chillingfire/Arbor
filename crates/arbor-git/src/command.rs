@@ -39,6 +39,7 @@ pub(crate) struct Git<'a> {
     git_args: &'a [&'a str],
     index: Option<&'a Path>,
     input: Option<&'a [u8]>,
+    envs: Vec<(&'a str, &'a str)>,
 }
 
 impl<'a> Git<'a> {
@@ -48,12 +49,18 @@ impl<'a> Git<'a> {
             git_args,
             index: None,
             input: None,
+            envs: Vec::new(),
         }
     }
 
     /// Uses `index` instead of the repository's own index, which is left untouched.
     pub(crate) fn index(mut self, index: &'a Path) -> Self {
         self.index = Some(index);
+        self
+    }
+
+    pub(crate) fn env(mut self, name: &'a str, setting: &'a str) -> Self {
+        self.envs.push((name, setting));
         self
     }
 
@@ -106,6 +113,9 @@ impl<'a> Git<'a> {
             .stderr(Stdio::piped());
         if let Some(index) = self.index {
             command.env("GIT_INDEX_FILE", index);
+        }
+        for (name, setting) in &self.envs {
+            command.env(name, setting);
         }
         let mut child = command.spawn().map_err(GitError::Spawn)?;
         let Some(input) = self.input else {
