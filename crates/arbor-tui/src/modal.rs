@@ -2,7 +2,9 @@
 //! an Escalation, leftover Markers or the Budget Cap to settle, and a Tier's clarifying questions
 //! to answer (grilling log Round 1 decision 7, Round 3 decisions 2 and 9).
 
-use arbor_core::{LeftoverMarker, RevisionCause, Task, Tier, Usd, assumptions_in, is_assumption};
+use arbor_core::{
+    LeftoverMarker, Plan, RevisionCause, Task, Tier, Usd, assumptions_in, is_assumption,
+};
 use arbor_session::{Checkpoint, Decision};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -20,6 +22,7 @@ pub(crate) enum ModalOutcome {
     Hide,
     Decided(Decision),
     Answered(String),
+    EditPlan(Plan),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,6 +209,11 @@ impl CheckpointModal {
             KeyCode::Esc => return Some(ModalOutcome::Hide),
             KeyCode::Char('a') | KeyCode::Enter => return self.approval(),
             KeyCode::Char('r') => self.feedback = Some(String::new()),
+            KeyCode::Char('e') => {
+                if let Checkpoint::Plan { plan } = &self.checkpoint {
+                    return Some(ModalOutcome::EditPlan(self.plan_as_chosen(plan)));
+                }
+            }
             KeyCode::Char('K') => self.move_selected_task(-1),
             KeyCode::Char('J') => self.move_selected_task(1),
             KeyCode::Up if moving => self.move_selected_task(-1),
@@ -242,6 +250,20 @@ impl CheckpointModal {
         } else {
             Decision::ApproveTasks(task_order)
         }))
+    }
+
+    fn plan_as_chosen(&self, plan: &Plan) -> Plan {
+        let task_order = self.task_order();
+        if task_order.is_empty() {
+            return plan.clone();
+        }
+        Plan {
+            tasks: task_order
+                .iter()
+                .map(|task| plan.tasks[*task].clone())
+                .collect(),
+            ..plan.clone()
+        }
     }
 
     pub fn task_order(&self) -> Vec<usize> {
@@ -496,6 +518,16 @@ fn checkpoint_hints(checkpoint_modal: &CheckpointModal) -> &'static [(&'static s
         TYPING_HINTS
     } else if checkpoint_modal.task_rows.is_empty() {
         &[("a", "approve"), ("r", "reject"), ("Esc", "look around")]
+    } else if let Checkpoint::Plan { .. } = checkpoint_modal.checkpoint {
+        &[
+            ("a", "approve"),
+            ("r", "reject"),
+            ("e", "edit"),
+            ("↑↓", "select"),
+            ("Space", "keep/drop"),
+            ("Shift+↑↓", "move"),
+            ("Esc", "look around"),
+        ]
     } else {
         &[
             ("a", "approve"),

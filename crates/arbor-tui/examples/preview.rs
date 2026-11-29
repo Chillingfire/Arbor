@@ -338,6 +338,8 @@ fn main() -> std::io::Result<()> {
                     | KeyOutcome::Confirmed(_)
                     | KeyOutcome::Decided(_)
                     | KeyOutcome::Answered(_)
+                    | KeyOutcome::SwitchClarificationMode
+                    | KeyOutcome::EditPlan(_)
                     | KeyOutcome::OpenBrowser
                     | KeyOutcome::Browser(_) => {}
                 }

@@ -124,6 +124,7 @@ pub struct UiState {
     /// The modal is hidden so the Human Operator can look around the Session first.
     pub modal_hidden: bool,
     pub browser: Option<SessionBrowser>,
+    pub nothing_running: bool,
 }
 
 impl UiState {
@@ -830,6 +831,7 @@ fn draw_prompt(frame: &mut Frame, area: Rect, view: &SessionView, ui_state: &UiS
     let content = if ui_state.prompt.is_empty() {
         let placeholder = match view.session().phase() {
             Phase::NotStarted => "Describe the change you want, then press Enter",
+            _ if ui_state.nothing_running => "Describe the next change you want, then press Enter",
             _ => "A new Request can start once this Session ends",
         };
         Line::from(vec![
@@ -856,6 +858,7 @@ fn key_hints(focus: Focus) -> &'static [(&'static str, &'static str)] {
             ("←→", "fold"),
             ("/", "prompt"),
             ("b", "sessions"),
+            ("m", "mode"),
             ("q", "quit"),
         ],
         Focus::Detail => &[

@@ -86,8 +86,8 @@ log never names two Work Units the same.
 A Checkpoint is where the Session waits for the operator to approve, edit or reject a Tier's output.
 Arbor has these:
 
-- Plan Checkpoint: the operator approves the Plan, can drop or reorder Tasks, or rejects it with
-  feedback.
+- Plan Checkpoint: the operator approves the Plan, can drop or reorder Tasks, edits it in their
+  editor, or rejects it with feedback.
 - Scaffold Checkpoint: the operator approves the Skeleton, tests and Work Units, or rejects them
   with feedback.
 - Revision Checkpoint: only when `revisions.checkpoints` is on. Approve or reject each Revision.

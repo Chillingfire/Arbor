@@ -120,6 +120,38 @@ fn rejecting_takes_typed_feedback_and_esc_goes_back_to_choosing() {
 }
 
 #[test]
+fn e_at_the_plan_checkpoint_asks_to_edit_the_plan_and_keeps_the_modal_open() {
+    let mut ui_state = opened(Modal::checkpoint(Checkpoint::Plan { plan: plan() }));
+    assert_eq!(
+        press(&mut ui_state, KeyCode::Char('e')),
+        KeyOutcome::EditPlan(plan())
+    );
+    assert!(ui_state.modal.is_some());
+
+    let mut scaffold = opened(Modal::checkpoint(Checkpoint::Scaffold {
+        task: 0,
+        work_units: Vec::new(),
+    }));
+    assert_eq!(
+        press(&mut scaffold, KeyCode::Char('e')),
+        KeyOutcome::Handled
+    );
+}
+
+#[test]
+fn e_edits_the_plan_with_the_tasks_moved_and_dropped_so_far() {
+    let mut ui_state = opened(Modal::checkpoint(Checkpoint::Plan { plan: plan() }));
+    press_with(&mut ui_state, KeyCode::Down, KeyModifiers::SHIFT);
+    press(&mut ui_state, KeyCode::Char(' '));
+    let mut chosen = plan();
+    chosen.tasks.remove(0);
+    assert_eq!(
+        press(&mut ui_state, KeyCode::Char('e')),
+        KeyOutcome::EditPlan(chosen)
+    );
+}
+
+#[test]
 fn esc_hides_the_modal_to_look_around_and_c_brings_it_back() {
     let mut ui_state = opened(Modal::checkpoint(Checkpoint::Plan { plan: plan() }));
     press(&mut ui_state, KeyCode::Esc);
@@ -248,6 +280,10 @@ fn a_replan_is_approved_like_a_plan_with_tasks_dropped() {
     let replan_screen = screen(&ui_state);
     assert!(replan_screen.contains("Replan Checkpoint · Task 2"));
     assert!(replan_screen.contains("The Task needed a tokenizer first"));
+    assert!(
+        !replan_screen.contains("edit"),
+        "e does nothing at a Replan"
+    );
     assert_eq!(
         press(&mut ui_state, KeyCode::Char('a')),
         KeyOutcome::Decided(Decision::ApproveTasks(vec![1]))
