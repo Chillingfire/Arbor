@@ -30,8 +30,9 @@ The project file wins for the settings it sets. Two exceptions protect the opera
 - `context.files`: extra Conventions files. See [Prompts and Conventions](09-prompts-and-conventions.md).
 - `writer_cap_tokens`: the Writer Cap, in estimated tokens. Default 8000.
 - `failure_brief_tokens`: the room a Failure Brief may use, on top of the Writer Cap.
-- `retention_days`: how long an idle Session is kept before it is pruned. 0 means never. Reserved;
-  nothing reads it yet, because Session pruning is not built.
+- `retention_days`: how long an idle Session is kept before it is pruned. 0 means never. Default 30.
+  Arbor prunes the Sessions past it at startup, removing the worktree and keeping the branch. A
+  running Session, or one with uncommitted changes in its worktree, is skipped.
 - `revisions.tool_call_budget`: the tool calls one Revision may make before it must submit.
 - `revisions.checkpoints`: pause at a checkpoint after each Revision, not only before the Planner.
   Off by default.

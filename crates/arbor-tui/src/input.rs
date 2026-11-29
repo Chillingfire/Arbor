@@ -3,6 +3,7 @@
 use arbor_session::Decision;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::browser::BrowserOutcome;
 use crate::modal::ModalOutcome;
 use crate::ui::{
     Confirmation, DetailTab, Focus, TreeNode, UiState, confirmation_key, selected_row, tree_nodes,
@@ -26,6 +27,8 @@ pub enum KeyOutcome {
     Decided(Decision),
     /// The Human Operator answered a Tier's questions.
     Answered(String),
+    OpenBrowser,
+    Browser(BrowserOutcome),
 }
 
 const LOG_PAGE: usize = 10;
@@ -37,6 +40,16 @@ impl UiState {
         }
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return KeyOutcome::Quit;
+        }
+        if let Some(browser) = &mut self.browser {
+            return match browser.handle_key(key) {
+                None => KeyOutcome::Handled,
+                Some(BrowserOutcome::Close) => {
+                    self.browser = None;
+                    KeyOutcome::Handled
+                }
+                Some(outcome) => KeyOutcome::Browser(outcome),
+            };
         }
         if self.shown_modal().is_some() {
             return self.handle_modal_key(key);
@@ -63,6 +76,7 @@ impl UiState {
             KeyCode::Char('q') => return KeyOutcome::Quit,
             KeyCode::Esc => return KeyOutcome::Cancel,
             KeyCode::Char('/' | 'i') => self.focus = Focus::Prompt,
+            KeyCode::Char('b') => return KeyOutcome::OpenBrowser,
             KeyCode::Left if self.focus == Focus::Tree => self.collapse_selected(),
             KeyCode::Right if self.focus == Focus::Tree => self.expand_selected(),
             KeyCode::Enter | KeyCode::Char(' ') if self.focus == Focus::Tree => {

@@ -17,8 +17,7 @@ ADRs it depends on.
 2. [The Session state machine](02-session-state-machine.md): `arbor-core` holds the domain types
    and the Session state machine and does no I/O. The Session is built only by applying events, and
    each `apply` call returns the `Effect`s the outer crates should carry out. The event log is the
-   Session's source of truth, so cost accounting reads off it today and resume and rewind can be
-   built on it. This document covers the events, the effects, the phases and the rules the machine
+   Session's source of truth, so cost accounting, resume and rewind all read off it. This document covers the events, the effects, the phases and the rules the machine
    enforces.
 3. [The Autopilot](03-autopilot.md): `arbor-session` holds the `Autopilot`, the one place a Session
    runs end to end. It applies each event, carries out the resulting effect with the real Tiers,
