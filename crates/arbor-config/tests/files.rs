@@ -1,7 +1,8 @@
 use std::fs;
 
 use arbor_config::{
-    Checks, Config, ConfigError, KeySource, resolve_api_key, save_api_key, save_project_checks,
+    Checks, Config, ConfigError, KeySource, resolve_api_key, roles_set_by_project, save_api_key,
+    save_project_checks,
 };
 use tempfile::tempdir;
 
@@ -22,6 +23,21 @@ fn load_reads_the_user_config_and_arbor_toml() {
     let config = Config::load(Some(&user), dir.path()).unwrap();
     assert_eq!(config.roles.writer.model, "x/writer");
     assert_eq!(config.retention_days, 7);
+}
+
+#[test]
+fn roles_set_by_project_lists_the_roles_arbor_toml_names() {
+    let dir = tempdir().unwrap();
+    assert!(roles_set_by_project(dir.path()).is_empty());
+    fs::write(
+        dir.path().join("arbor.toml"),
+        "retention_days = 7
+[roles.writer]
+temperature = 1.5
+",
+    )
+    .unwrap();
+    assert_eq!(roles_set_by_project(dir.path()), ["writer"]);
 }
 
 #[test]

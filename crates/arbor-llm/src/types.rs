@@ -196,4 +196,16 @@ impl fmt::Display for LlmError {
     }
 }
 
+impl LlmError {
+    pub fn is_temporary(&self) -> bool {
+        matches!(
+            self,
+            Self::Network { .. }
+                | Self::Server { .. }
+                | Self::RateLimited { .. }
+                | Self::InsufficientCredits { .. }
+        )
+    }
+}
+
 impl std::error::Error for LlmError {}
