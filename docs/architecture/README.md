@@ -52,8 +52,8 @@ ADRs it depends on.
    token estimator.
 10. [Configuration](10-configuration.md): Arbor reads a per-operator user config and the project's
     `arbor.toml`, then merges them. This document covers every setting, the API key resolution, and
-    how `arbor init` detects a project type and writes its Checks. It also notes the settings that
-    are reserved because the feature is not built.
+    how `arbor init` detects a project type and writes its Checks. It also covers the model probe
+    cache and the API key popup.
 11. [Git and Sessions](11-git-and-sessions.md): `arbor-git` is the adapter to git and to `gh`. This
     document covers the Session branch and its worktree under `.arbor/sessions`, the commits and
     diffs, and the `RemoteApproval` that gates every push. It also covers how a GitHub issue

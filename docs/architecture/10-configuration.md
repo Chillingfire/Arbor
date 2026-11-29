@@ -46,6 +46,29 @@ Every field is optional, and an unknown key is an error, so a typo is caught rat
 counts as unset. The `ApiKey` type never prints its value in `Debug`, so it cannot leak into a log.
 `save_api_key` writes the user config with owner-only permissions where the platform supports it.
 
+When there is no key, Arbor opens the API key popup before the first Session. The operator types a
+key and presses `s` to save it to the user config or `o` to use it for this run only. Arbor then
+checks it with OpenRouter's key endpoint, which costs nothing. A refused key shows why and asks
+again. If OpenRouter cannot be reached, Enter checks the key again, `c` uses it unchecked for this
+run only, and Esc quits. A key from `OPENROUTER_API_KEY` or the user config is not checked up
+front; if the probe below is refused for the key, the message says to fix the key, not the model.
+
+## The model and temperature probe
+
+Before the first Session, Arbor probes each role's model and temperature with one short call, so a
+model or temperature OpenRouter refuses is found before any work is done. A temperature above 1 for
+an `anthropic/` model, or above 2 for any other, fails a range check before the call is made.
+
+A pair that passes is recorded in `probes.toml`, next to the user config, and is not probed again.
+A missing or malformed cache counts as empty, so the worst case is probing again. When a role has no
+probe on record, the models popup shows the current roles. `r` takes the recommended roles, `m` or
+Enter sets each role's model and temperature by hand, and Esc quits. The roles the operator changes
+are written to the user config, and a role set back to its recommendation loses its entry. A role
+that `arbor.toml` sets wins over the user config, so a change to it holds for this run only, and
+the TUI log says to change it in `arbor.toml`. If OpenRouter cannot be reached, Enter probes again
+and `c` carries on without a probe, and the models are probed on the next run. After a probe, the
+TUI log notes the parameters a model does not list as supported.
+
 ## Writing `arbor.toml`
 
 `arbor init` detects the project type and writes its Checks. Detection looks for one manifest at the
