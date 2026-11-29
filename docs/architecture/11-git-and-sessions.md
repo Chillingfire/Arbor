@@ -24,8 +24,8 @@ The worktree is where the whole Session runs. The operator's own checkout is lef
 uncommitted changes in it are left out of the Session unless the operator chose to bring them in.
 
 `Worktree::reset_to` puts the branch back to a recorded commit and discards uncommitted changes and
-untracked files, keeping ignored files such as build output. Replan uses it today; Rewind, which is
-planned, would use the same call.
+untracked files, keeping ignored files such as build output. Replan and Resume use it, and a
+Rewind uses it to put the worktree back at a Checkpoint's commit.
 
 ## Commits
 
