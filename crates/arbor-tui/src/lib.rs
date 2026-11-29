@@ -2,6 +2,8 @@
 
 mod app;
 mod browser;
+mod escalation;
+mod finish;
 mod input;
 mod leaving;
 mod modal;
@@ -11,6 +13,7 @@ mod view;
 
 pub use app::App;
 pub use browser::{BrowserOutcome, SessionBrowser, duration_label};
+pub use escalation::HintDraft;
 pub use input::KeyOutcome;
 pub use leaving::UnfinishedSession;
 pub use modal::{CheckpointModal, Modal, QuestionsModal, TaskRow};

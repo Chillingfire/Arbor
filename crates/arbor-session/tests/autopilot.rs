@@ -8,16 +8,16 @@ use std::sync::Mutex;
 
 use arbor_config::Config;
 use arbor_core::{
-    ClarificationMode, Effect, Event, Phase, Plan, Request, RunOutcome, Task, Tier, Usd, WorkUnit,
-    WorkUnitId,
+    ClarificationMode, Effect, Event, Phase, Plan, PullRequestOutcome, Request, RunOutcome, Task,
+    Tier, Usd, WorkUnit, WorkUnitId,
 };
-use arbor_git::{Mainline, Repo, Worktree};
+use arbor_git::{GhOutput, GhRunner, Mainline, Repo, Worktree};
 use arbor_llm::{
     BoxFuture, ChatRequest, ChatResponse, FinishReason, LlmClient, LlmError, Message, ModelInfo,
     Pricing, ToolCall, Usage,
 };
 use arbor_session::{
-    Autopilot, AutopilotUpdate, Checkpoint, Decision, Operator, Pending, SessionEnd,
+    Autopilot, AutopilotError, AutopilotUpdate, Checkpoint, Decision, Operator, Pending, SessionEnd,
 };
 use arbor_tiers::commit_subject;
 use tempfile::tempdir;
@@ -806,7 +806,10 @@ async fn a_work_unit_committed_by_a_killed_writer_is_logged_as_passed_not_writte
     assert_eq!(
         autopilot.events()[killed_log.len()..killed_log.len() + 2],
         [
-            Event::WorkUnitPassed { id: WorkUnitId(1) },
+            Event::WorkUnitPassed {
+                id: WorkUnitId(1),
+                model: None
+            },
             Event::WorkUnitCommitted {
                 id: WorkUnitId(1),
                 commit: written.clone()
@@ -837,4 +840,383 @@ async fn a_writer_killed_before_committing_is_redone_from_the_last_commit() {
     let file_text = std::fs::read_to_string(worktree.path().join("a.rs")).unwrap();
     assert!(file_text.contains("ARBOR:BEGIN WU-1"), "{file_text}");
     assert!(!file_text.contains("half written"), "{file_text}");
+}
+
+fn log_until_the_finish_checkpoint(goal: &str) -> Vec<Event> {
+    let mut plan = two_task_plan();
+    plan.goal = goal.to_owned();
+    plan.tasks.truncate(1);
+    vec![
+        Event::SessionStarted { request: request() },
+        Event::PlanSubmitted { plan },
+        Event::PlanApproved {
+            task_order: vec![0],
+        },
+        Event::WorkUnitsSubmitted {
+            work_units: vec![work_unit(1, "a.rs", "Greet the user.")],
+        },
+        Event::ScaffoldChecksPassed,
+        Event::ScaffoldApproved,
+        Event::SkeletonCommitted { commit: None },
+        Event::WorkUnitPassed {
+            id: WorkUnitId(1),
+            model: None,
+        },
+        Event::WorkUnitCommitted {
+            id: WorkUnitId(1),
+            commit: "c1".to_owned(),
+        },
+        Event::TaskChecksPassed,
+        Event::MarkersChecked {
+            remaining: Vec::new(),
+        },
+    ]
+}
+
+struct GhMissing;
+
+impl GhRunner for GhMissing {
+    fn run(&self, _dir: &Path, _gh_args: &[&str]) -> io::Result<GhOutput> {
+        Err(io::ErrorKind::NotFound.into())
+    }
+}
+
+#[derive(Clone, Default)]
+struct RecordingGh {
+    calls: Rc<RefCell<Vec<Vec<String>>>>,
+}
+
+impl RecordingGh {
+    fn pull_request_calls(&self) -> usize {
+        self.calls
+            .borrow()
+            .iter()
+            .filter(|gh_args| gh_args.first().map(String::as_str) == Some("pr"))
+            .count()
+    }
+}
+
+impl GhRunner for RecordingGh {
+    fn run(&self, _dir: &Path, gh_args: &[&str]) -> io::Result<GhOutput> {
+        self.calls
+            .borrow_mut()
+            .push(gh_args.iter().map(|gh_arg| (*gh_arg).to_owned()).collect());
+        Ok(GhOutput {
+            code: Some(0),
+            stdout: "https://github.com/acme/project/pull/7\n".to_owned(),
+            stderr: String::new(),
+        })
+    }
+}
+
+struct FinishRun {
+    shown: Vec<String>,
+    events: Vec<Event>,
+    end: Result<SessionEnd, AutopilotError>,
+}
+
+async fn resume_with(
+    (worktree, mainline): (&Worktree, &Mainline),
+    log: Vec<Event>,
+    decisions: impl IntoIterator<Item = Decision>,
+    gh: impl GhRunner + 'static,
+) -> FinishRun {
+    let config = Config::load(None, worktree.path()).unwrap();
+    let operator = ScriptedOperator {
+        decisions: decisions.into_iter().collect(),
+        ..ScriptedOperator::default()
+    };
+    let shown = Rc::clone(&operator.shown);
+    let mut autopilot = Autopilot::new(worktree, mainline, &AskingModel, config)
+        .unwrap()
+        .with_operator(operator)
+        .with_gh(gh);
+    let end = autopilot.resume(log).await;
+    let shown = shown.borrow().clone();
+    FinishRun {
+        shown,
+        events: autopilot.events().to_vec(),
+        end,
+    }
+}
+
+async fn resume_at_the_finish_checkpoint(
+    dir: &Path,
+    goal: &str,
+    decisions: impl IntoIterator<Item = Decision>,
+    prepare: impl FnOnce(&Worktree),
+) -> (Vec<String>, Vec<Event>, SessionEnd) {
+    let (worktree, mainline) = session_worktree(dir);
+    prepare(&worktree);
+    let finish_run = resume_with(
+        (&worktree, &mainline),
+        log_until_the_finish_checkpoint(goal),
+        decisions,
+        GhMissing,
+    )
+    .await;
+    (finish_run.shown, finish_run.events, finish_run.end.unwrap())
+}
+
+fn with_origin(worktree: &Worktree) {
+    let checkout = worktree.path().with_file_name("project");
+    let origin = worktree.path().with_file_name("origin.git");
+    std::fs::create_dir(&origin).unwrap();
+    git(&origin, &["init", "--quiet", "--bare", "-b", "main"]);
+    git(
+        &checkout,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    git(&checkout, &["push", "--quiet", "origin", "main"]);
+}
+
+fn pushed_branches(worktree: &Worktree) -> String {
+    let origin = worktree.path().with_file_name("origin.git");
+    let branch_listing = Command::new("git")
+        .args(["branch", "--format=%(refname:short)"])
+        .current_dir(origin)
+        .output()
+        .unwrap();
+    String::from_utf8(branch_listing.stdout).unwrap()
+}
+
+fn pull_request_outcome(events: &[Event]) -> Option<PullRequestOutcome> {
+    events.iter().find_map(|event| match event {
+        Event::BranchPushed { pull_request, .. } => Some(pull_request.clone()),
+        _ => None,
+    })
+}
+
+#[tokio::test]
+async fn a_goal_whose_first_line_is_blank_still_reaches_the_finish_checkpoint_and_keeps() {
+    let dir = tempdir().unwrap();
+
+    let (shown, events, end) = resume_at_the_finish_checkpoint(
+        dir.path(),
+        "\n  Add login  \nwith a form",
+        [Decision::Approve],
+        |_| {},
+    )
+    .await;
+
+    assert_eq!(end, SessionEnd::Finished);
+    assert_eq!(events.last(), Some(&Event::BranchKept));
+    assert!(
+        shown[0].contains("squash_subject: \"Add login\""),
+        "{shown:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_goal_with_no_text_falls_back_to_the_branch_name_as_the_subject() {
+    let dir = tempdir().unwrap();
+
+    let (shown, events, _) =
+        resume_at_the_finish_checkpoint(dir.path(), " \n\n", [Decision::Approve], |_| {}).await;
+
+    assert_eq!(events.last(), Some(&Event::BranchKept));
+    assert!(
+        shown[0].contains("squash_subject: \"arbor/add-a-flag\""),
+        "{shown:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failing_marker_scan_lets_the_operator_keep_but_refuses_merge_and_push() {
+    let dir = tempdir().unwrap();
+    let break_allowlist = |worktree: &Worktree| {
+        let checkout = worktree.path().with_file_name("project");
+        std::fs::write(checkout.join(".arbor-markers-allowed"), "!broken\n").unwrap();
+        git(&checkout, &["add", "--all"]);
+        git(
+            &checkout,
+            &["commit", "--quiet", "-m", "Break the Allowlist"],
+        );
+    };
+
+    let (shown, events, end) = resume_at_the_finish_checkpoint(
+        dir.path(),
+        "Add login",
+        [
+            Decision::MergeIntoMainline { squash: true },
+            Decision::PushBranch { squash: true },
+            Decision::Approve,
+        ],
+        break_allowlist,
+    )
+    .await;
+
+    assert_eq!(end, SessionEnd::Finished);
+    assert_eq!(events.last(), Some(&Event::BranchKept));
+    assert_eq!(shown.len(), 3);
+    assert!(
+        shown[0].contains("couldn't check the branch tip for Markers"),
+        "{}",
+        shown[0]
+    );
+    assert!(
+        shown[1].contains("couldn't check for Markers"),
+        "{}",
+        shown[1]
+    );
+    assert!(
+        shown[2].contains("couldn't check for Markers"),
+        "{}",
+        shown[2]
+    );
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        Event::MergedIntoMainline { .. } | Event::BranchPushed { .. }
+    )));
+}
+
+#[tokio::test]
+async fn pushing_asks_again_before_opening_the_pull_request_and_opens_it_when_approved() {
+    let dir = tempdir().unwrap();
+    let (worktree, mainline) = session_worktree(dir.path());
+    with_origin(&worktree);
+    let gh = RecordingGh::default();
+
+    let finish_run = resume_with(
+        (&worktree, &mainline),
+        log_until_the_finish_checkpoint("Add login"),
+        [Decision::PushBranch { squash: false }, Decision::Approve],
+        gh.clone(),
+    )
+    .await;
+
+    assert_eq!(finish_run.end.unwrap(), SessionEnd::Finished);
+    assert_eq!(finish_run.shown.len(), 2);
+    assert!(finish_run.shown[0].starts_with("Finish"));
+    assert!(finish_run.shown[1].starts_with("OpenPullRequest"));
+    assert!(pushed_branches(&worktree).contains("arbor/add-a-flag"));
+    assert_eq!(gh.pull_request_calls(), 1);
+    assert_eq!(
+        pull_request_outcome(&finish_run.events),
+        Some(PullRequestOutcome::Opened {
+            url: "https://github.com/acme/project/pull/7".to_owned()
+        })
+    );
+}
+
+#[tokio::test]
+async fn declining_the_second_question_keeps_the_push_and_opens_no_pull_request() {
+    let dir = tempdir().unwrap();
+    let (worktree, mainline) = session_worktree(dir.path());
+    with_origin(&worktree);
+    let gh = RecordingGh::default();
+
+    let finish_run = resume_with(
+        (&worktree, &mainline),
+        log_until_the_finish_checkpoint("Add login"),
+        [
+            Decision::PushBranch { squash: false },
+            Decision::Reject("no".to_owned()),
+        ],
+        gh.clone(),
+    )
+    .await;
+
+    assert_eq!(finish_run.end.unwrap(), SessionEnd::Finished);
+    assert!(pushed_branches(&worktree).contains("arbor/add-a-flag"));
+    assert_eq!(gh.pull_request_calls(), 0);
+    let Some(PullRequestOutcome::NotOpened { reason }) = pull_request_outcome(&finish_run.events)
+    else {
+        panic!("the pull request should not be opened");
+    };
+    assert!(reason.contains("chose not to open"), "{reason}");
+}
+
+#[tokio::test]
+async fn without_gh_the_push_ends_the_session_without_a_second_question() {
+    let dir = tempdir().unwrap();
+    let (worktree, mainline) = session_worktree(dir.path());
+    with_origin(&worktree);
+
+    let finish_run = resume_with(
+        (&worktree, &mainline),
+        log_until_the_finish_checkpoint("Add login"),
+        [Decision::PushBranch { squash: false }],
+        GhMissing,
+    )
+    .await;
+
+    assert_eq!(finish_run.end.unwrap(), SessionEnd::Finished);
+    assert_eq!(finish_run.shown.len(), 1);
+    let Some(PullRequestOutcome::NotOpened { reason }) = pull_request_outcome(&finish_run.events)
+    else {
+        panic!("the pull request should not be opened");
+    };
+    assert!(reason.contains("by hand"), "{reason}");
+}
+
+#[tokio::test]
+async fn a_run_that_dies_between_the_push_and_the_pull_request_question_asks_for_the_push_again() {
+    let dir = tempdir().unwrap();
+    let (worktree, mainline) = session_worktree(dir.path());
+    with_origin(&worktree);
+    let gh = RecordingGh::default();
+
+    let interrupted = resume_with(
+        (&worktree, &mainline),
+        log_until_the_finish_checkpoint("Add login"),
+        [Decision::PushBranch { squash: false }, Decision::Fixed],
+        gh.clone(),
+    )
+    .await;
+    assert!(interrupted.end.is_err());
+    assert!(pull_request_outcome(&interrupted.events).is_none());
+
+    let resumed = resume_with(
+        (&worktree, &mainline),
+        interrupted.events,
+        [Decision::Approve],
+        gh.clone(),
+    )
+    .await;
+
+    assert_eq!(resumed.end.unwrap(), SessionEnd::Finished);
+    assert_eq!(resumed.shown.len(), 1);
+    assert!(resumed.shown[0].starts_with("Finish"));
+    assert_eq!(resumed.events.last(), Some(&Event::BranchKept));
+    assert_eq!(gh.pull_request_calls(), 0);
+}
+
+#[tokio::test]
+async fn the_pull_request_is_opened_against_the_github_repository_that_was_pushed_to() {
+    let dir = tempdir().unwrap();
+    let (worktree, mainline) = session_worktree(dir.path());
+    with_origin(&worktree);
+    let checkout = worktree.path().with_file_name("project");
+    let origin = worktree.path().with_file_name("origin.git");
+    git(
+        &checkout,
+        &["config", "remote.origin.pushurl", origin.to_str().unwrap()],
+    );
+    git(
+        &checkout,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com:fork/project.git",
+        ],
+    );
+    let gh = RecordingGh::default();
+
+    let finish_run = resume_with(
+        (&worktree, &mainline),
+        log_until_the_finish_checkpoint("Add login"),
+        [Decision::PushBranch { squash: false }, Decision::Approve],
+        gh.clone(),
+    )
+    .await;
+
+    assert_eq!(finish_run.end.unwrap(), SessionEnd::Finished);
+    let calls = gh.calls.borrow();
+    let create_call = calls
+        .iter()
+        .find(|gh_args| gh_args.get(1).map(String::as_str) == Some("create"))
+        .expect("gh pr create runs");
+    assert_eq!(create_call[2..4], ["--repo", "fork/project"]);
 }

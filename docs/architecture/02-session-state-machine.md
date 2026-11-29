@@ -70,10 +70,11 @@ flowchart TD
     writing --> taskChecking["Task Check"]
     taskChecking -->|passed, more Tasks| scaffolding
     taskChecking -->|passed, last Task| checkMarkers["Check Markers"]
-    checkMarkers -->|none left| done(["Done"])
+    checkMarkers -->|none left| finishCheckpoint{"Finish Checkpoint"}
     checkMarkers -->|Markers remain| markerCheckpoint{"Marker Checkpoint"}
     markerCheckpoint -->|fixed| checkMarkers
-    markerCheckpoint -->|approved| done
+    markerCheckpoint -->|approved| finishCheckpoint
+    finishCheckpoint -->|keep, merge or push| done(["Done"])
 
     writing -.->|failed| revising["Revising<br/>(Scaffolder reworks the failed work)"]
     taskChecking -.->|failed| revising
@@ -99,7 +100,11 @@ reachable only from the Budget Checkpoint, which can open in any live phase; it 
 The state machine drives one Task at a time. For each Task it scaffolds, runs the Scaffold Check,
 waits at the Scaffold Checkpoint, commits the Skeleton, then writes each Work Unit in turn, commits
 it, and finally runs the Task's full Unit Check. When every Task is done it checks the branch for
-leftover Markers and finishes.
+leftover Markers, then waits at the Finish Checkpoint, where the operator keeps the branch, merges
+it into the mainline, or pushes it. After a push the Autopilot asks separately whether to open a
+pull request. That second question is not a Phase: the event log records the push and the pull
+request's outcome together, in `BranchPushed`, so a Session that dies between the two replays to the
+Finish Checkpoint and asks about the push again.
 
 The `write_queue` field is the list of Work Unit IDs the current pass writes. On a fresh Task it is
 every Work Unit. After a Revision it is only the rewritten ones, so passing Work Units are not

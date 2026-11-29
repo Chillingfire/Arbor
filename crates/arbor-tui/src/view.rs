@@ -2,8 +2,8 @@
 //! keeps only the current Task's Work Units, so the tree's history is built here.
 
 use arbor_core::{
-    ApplyError, Event, Phase, Plan, RunOutcome, Session, Task, Tier, WorkUnit, WorkUnitFailure,
-    WorkUnitId,
+    ApplyError, Event, Phase, Plan, PullRequestOutcome, RunOutcome, Session, Task, Tier, WorkUnit,
+    WorkUnitFailure, WorkUnitId,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,7 +144,7 @@ impl SessionView {
             Event::WorkUnitsSubmitted { .. } | Event::RevisionSubmitted { .. } => {
                 self.sync_work_units();
             }
-            Event::WorkUnitPassed { id } => self.set_work_unit_status(*id, Status::Done),
+            Event::WorkUnitPassed { id, .. } => self.set_work_unit_status(*id, Status::Done),
             Event::WorkUnitCommitted { id, commit } => {
                 self.set_work_unit_status(*id, Status::Done);
                 if let Some(work_unit_view) = self.work_unit_mut(*id) {
@@ -321,13 +321,19 @@ impl SessionView {
         let phase = self.session.phase();
         let done = matches!(
             phase,
-            Phase::Done | Phase::CheckingMarkers | Phase::MarkerCheckpoint { .. }
+            Phase::Done
+                | Phase::CheckingMarkers
+                | Phase::MarkerCheckpoint { .. }
+                | Phase::FinishCheckpoint
         );
         let current = phase_task(phase);
         let writing = matches!(phase, Phase::Writing { .. });
+        let skipped_tasks = self.session.skipped_tasks();
         for (task_index, task_view) in self.tasks.iter_mut().enumerate() {
             let is_finished = done || current.is_some_and(|current_task| task_index < current_task);
-            task_view.status = if is_finished {
+            task_view.status = if skipped_tasks.contains(&task_index) {
+                Status::Failed
+            } else if is_finished {
                 Status::Done
             } else if current == Some(task_index) {
                 Status::Active
@@ -369,7 +375,8 @@ pub fn phase_task(phase: &Phase) -> Option<usize> {
         | Phase::EscalationCheckpoint { task, .. }
         | Phase::Replanning { task, .. }
         | Phase::ReplanCheckpoint { task, .. }
-        | Phase::ResettingTask { task } => Some(*task),
+        | Phase::ResettingTask { task }
+        | Phase::SkippingTask { task } => Some(*task),
         _ => None,
     }
 }
@@ -400,7 +407,7 @@ pub fn describe(event: &Event) -> String {
         Event::ScaffoldChecksPassed => "Scaffold Check passed".to_owned(),
         Event::ScaffoldApproved => "Skeleton approved".to_owned(),
         Event::SkeletonCommitted { commit } => committed("Skeleton", commit.as_deref()),
-        Event::WorkUnitPassed { id } => format!("{id} passed its Checks"),
+        Event::WorkUnitPassed { id, model } => passed_text(*id, model.as_deref()),
         Event::WorkUnitFailed { failure } => {
             match (&failure.broken_region, &failure.missing_response) {
                 (Some(broken), _) => {
@@ -438,6 +445,14 @@ pub fn describe(event: &Event) -> String {
             counted(replan.tasks.len(), "Task")
         ),
         Event::TaskReset => "Task reset to where it started".to_owned(),
+        Event::RetryWithHint { tier, hint } => {
+            format!("{tier:?} runs again with a hint: {}", first_line(hint))
+        }
+        Event::StrongerWriterRequested { model } => {
+            format!("Failed Work Unit goes to a stronger Writer: {model}")
+        }
+        Event::TaskSkipped => "Task skipped".to_owned(),
+        Event::SessionAborted => "Session aborted; the branch is kept".to_owned(),
         Event::OperatorFixed { commit } => committed("Operator's fix", commit.as_deref()),
         Event::MarkersChecked { remaining } if remaining.is_empty() => {
             "No Markers left in the branch".to_owned()
@@ -446,6 +461,33 @@ pub fn describe(event: &Event) -> String {
             format!("{} left in the branch", counted(remaining.len(), "Marker"))
         }
         Event::MarkersApproved => "Remaining Markers approved".to_owned(),
+        Event::BranchKept => "Branch kept".to_owned(),
+        Event::MergedIntoMainline {
+            mainline,
+            commit,
+            squashed,
+        } => format!(
+            "Merged into {mainline} as {}{}",
+            short(commit),
+            if *squashed { ", squashed" } else { "" }
+        ),
+        Event::BranchPushed {
+            commit,
+            squashed,
+            pull_request,
+        } => {
+            let pushed = format!(
+                "Pushed {}{}",
+                short(commit),
+                if *squashed { ", squashed" } else { "" }
+            );
+            match pull_request {
+                PullRequestOutcome::Opened { url } => format!("{pushed} and opened {url}"),
+                PullRequestOutcome::NotOpened { reason } => {
+                    format!("{pushed}; the pull request wasn't opened: {reason}")
+                }
+            }
+        }
         Event::UsageRecorded { tier, usage } => format!(
             "{tier:?} call: {} in / {} out tokens, ${:.4}",
             tokens(usage.input_tokens),
@@ -466,6 +508,13 @@ pub fn describe(event: &Event) -> String {
         Event::Rewound { event_count } => {
             format!("Rewound to the Checkpoint after event {event_count}")
         }
+    }
+}
+
+fn passed_text(id: WorkUnitId, model: Option<&str>) -> String {
+    match model {
+        Some(model) => format!("{id} passed its Checks, written by {model}"),
+        None => format!("{id} passed its Checks"),
     }
 }
 
@@ -524,11 +573,22 @@ pub fn event_tone(event: &Event) -> Tone {
         Event::ScaffoldChecksPassed
         | Event::TaskChecksPassed
         | Event::WorkUnitPassed { .. }
-        | Event::WorkUnitCommitted { .. } => Tone::Success,
+        | Event::WorkUnitCommitted { .. }
+        | Event::BranchKept
+        | Event::MergedIntoMainline { .. } => Tone::Success,
+        Event::BranchPushed {
+            pull_request: PullRequestOutcome::Opened { .. },
+            ..
+        } => Tone::Success,
         Event::WorkUnitFailed { .. }
         | Event::TaskChecksFailed { .. }
         | Event::RevisionRejected { .. }
         | Event::SessionStopped
+        | Event::SessionAborted
+        | Event::BranchPushed {
+            pull_request: PullRequestOutcome::NotOpened { .. },
+            ..
+        }
         | Event::RunEnded {
             outcome: RunOutcome::Failed { .. },
         } => Tone::Failure,
@@ -539,6 +599,9 @@ pub fn event_tone(event: &Event) -> Tone {
         | Event::RevisionApproved
         | Event::CheckpointRejected { .. }
         | Event::ReplanRequested
+        | Event::RetryWithHint { .. }
+        | Event::StrongerWriterRequested { .. }
+        | Event::TaskSkipped
         | Event::OperatorFixed { .. }
         | Event::MarkersApproved
         | Event::BudgetCapSet { .. }

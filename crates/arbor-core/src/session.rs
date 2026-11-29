@@ -7,7 +7,7 @@ use crate::revision::{
     MAX_REVISIONS, Revision, RevisionCause, RevisionRound, WorkUnitFailure, revisions_for,
 };
 use crate::types::{
-    ClarificationMode, CommitOrigin, LeftoverMarker, Plan, Replan, Request, SessionCommit,
+    ClarificationMode, CommitOrigin, LeftoverMarker, Plan, Replan, Request, SessionCommit, Tier,
     WorkUnit, WorkUnitId,
 };
 
@@ -96,6 +96,7 @@ pub enum Effect {
     /// cap is raised, the phase's own effect comes back; if it is the `Run*` effect of a run that
     /// was cut off between calls, the runner continues that run rather than restarting it.
     ShowBudgetCheckpoint,
+    ShowFinishCheckpoint,
     EndSession,
 }
 
@@ -166,13 +167,18 @@ pub enum Phase {
     ResettingTask {
         task: usize,
     },
+    SkippingTask {
+        task: usize,
+    },
     CheckingMarkers,
     MarkerCheckpoint {
         remaining: Vec<LeftoverMarker>,
     },
+    FinishCheckpoint,
     Done,
     /// The Human Operator stopped the Session at a budget Checkpoint.
     Stopped,
+    Aborted,
 }
 
 /// An event that doesn't fit the Session's current state. The state is left unchanged.
@@ -206,6 +212,7 @@ pub enum ApplyError {
     ReplanUsed {
         task: usize,
     },
+    NoFailedWorkUnit,
     /// A Budget Cap at or below what the Session has already spent, which would pause at once.
     BudgetCapReached {
         cap: Usd,
@@ -246,6 +253,9 @@ impl fmt::Display for ApplyError {
             }
             Self::ReplanUsed { task } => {
                 write!(f, "Task {} has already been replanned once", task + 1)
+            }
+            Self::NoFailedWorkUnit => {
+                write!(f, "the Escalation has no failed Work Unit to write again")
             }
             Self::BudgetCapReached { cap, spent } => write!(
                 f,
@@ -292,7 +302,24 @@ pub struct Session {
     replanned: Vec<bool>,
     usage: UsageTotals,
     budget_cap: Option<Usd>,
+    hint: Option<OperatorHint>,
+    stronger_writer: Option<StrongerWriter>,
+    skipped_tasks: Vec<usize>,
     clarification_mode: Option<ClarificationMode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OperatorHint {
+    tier: Tier,
+    work_unit: Option<WorkUnitId>,
+    text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StrongerWriter {
+    pub work_unit: WorkUnitId,
+    pub model: String,
+    pub failure: WorkUnitFailure,
 }
 
 impl Session {
@@ -373,6 +400,25 @@ impl Session {
     /// A Writer may send one Missing Response per Work Unit; a later one costs a retry.
     pub fn may_send_missing_response(&self, id: WorkUnitId) -> bool {
         !self.missing_responses.contains(&id)
+    }
+
+    pub fn hint_for(&self, tier: Tier, work_unit: Option<WorkUnitId>) -> Option<&str> {
+        self.hint
+            .as_ref()
+            .filter(|hint| {
+                hint.tier == tier && (tier != Tier::Writer || hint.work_unit == work_unit)
+            })
+            .map(|hint| hint.text.as_str())
+    }
+
+    pub fn stronger_writer(&self, work_unit: WorkUnitId) -> Option<&StrongerWriter> {
+        self.stronger_writer
+            .as_ref()
+            .filter(|stronger| stronger.work_unit == work_unit)
+    }
+
+    pub fn skipped_tasks(&self) -> &[usize] {
+        &self.skipped_tasks
     }
 
     pub fn clarification_mode(&self) -> Option<ClarificationMode> {
@@ -489,7 +535,7 @@ impl Session {
                 self.record_optional_commit(commit, CommitOrigin::Skeleton);
                 self.write_from(task, 0)
             }
-            (&Phase::Writing { task, unit }, Event::WorkUnitPassed { id }) => {
+            (&Phase::Writing { task, unit }, Event::WorkUnitPassed { id, .. }) => {
                 self.expect_work_unit(unit, *id)?;
                 Phase::Committing { task, unit }
             }
@@ -505,15 +551,9 @@ impl Session {
             }
             (&Phase::TaskChecking { task }, Event::TaskChecksPassed) => {
                 self.revisions.clear();
+                self.clear_escalation_choices();
                 self.task_commits_start = self.commits.len();
-                if task + 1 < self.task_count() {
-                    Phase::Scaffolding {
-                        task: task + 1,
-                        feedback: None,
-                    }
-                } else {
-                    Phase::CheckingMarkers
-                }
+                self.next_task(task)
             }
             (&Phase::TaskChecking { task }, Event::TaskChecksFailed { output }) => {
                 let cause = RevisionCause::TaskChecksFailed {
@@ -523,6 +563,7 @@ impl Session {
             }
             (Phase::Revising { task, cause }, Event::RevisionSubmitted { revision }) => {
                 let (task, cause) = (*task, cause.clone());
+                self.spend_hint(Tier::Scaffolder);
                 if revision.shared_change.is_some() {
                     self.record_round(&cause, revision, None);
                     Phase::DiscardingRevision { task, cause }
@@ -593,20 +634,43 @@ impl Session {
                 }
             }
             (Phase::EscalationCheckpoint { task, cause }, Event::ReplanRequested) => {
-                let task = *task;
-                if !self.may_replan(task) {
-                    return Err(ApplyError::ReplanUsed { task });
-                }
-                Phase::Replanning {
-                    task,
-                    cause: cause.clone(),
-                    feedback: None,
-                }
+                let (task, cause) = (*task, cause.clone());
+                let next = self.replanning(task, cause)?;
+                self.clear_escalation_choices();
+                next
             }
+            (Phase::EscalationCheckpoint { task, cause }, Event::RetryWithHint { tier, hint }) => {
+                let (task, cause) = (*task, cause.clone());
+                self.retry_with_hint(task, cause, *tier, hint)?
+            }
+            (
+                Phase::EscalationCheckpoint { task, cause },
+                Event::StrongerWriterRequested { model },
+            ) => {
+                let task = *task;
+                let RevisionCause::WorkUnitFailed(failure) = cause else {
+                    return Err(ApplyError::NoFailedWorkUnit);
+                };
+                let stronger_unit = failure.id;
+                let stronger = StrongerWriter {
+                    work_unit: stronger_unit,
+                    model: model.clone(),
+                    failure: failure.clone(),
+                };
+                self.clear_escalation_choices();
+                self.stronger_writer = Some(stronger);
+                self.write_again(task, stronger_unit)
+            }
+            (&Phase::EscalationCheckpoint { task, .. }, Event::TaskSkipped) => {
+                Phase::SkippingTask { task }
+            }
+            (Phase::EscalationCheckpoint { .. }, Event::SessionAborted) => Phase::Aborted,
             (Phase::Replanning { task, cause, .. }, Event::ReplanSubmitted { replan }) => {
+                let (task, cause) = (*task, cause.clone());
+                self.spend_hint(Tier::Planner);
                 Phase::ReplanCheckpoint {
-                    task: *task,
-                    cause: cause.clone(),
+                    task,
+                    cause,
                     replan: replan.clone(),
                 }
             }
@@ -630,9 +694,14 @@ impl Session {
                     feedback: None,
                 }
             }
+            (&Phase::SkippingTask { task }, Event::TaskReset) => {
+                self.reset_task();
+                self.skipped_tasks.push(task);
+                self.next_task(task)
+            }
             (Phase::CheckingMarkers, Event::MarkersChecked { remaining }) => {
                 if remaining.is_empty() {
-                    Phase::Done
+                    Phase::FinishCheckpoint
                 } else {
                     Phase::MarkerCheckpoint {
                         remaining: remaining.clone(),
@@ -643,7 +712,15 @@ impl Session {
                 self.record_optional_commit(commit, CommitOrigin::OperatorFix);
                 Phase::CheckingMarkers
             }
-            (Phase::MarkerCheckpoint { .. }, Event::MarkersApproved) => Phase::Done,
+            (Phase::MarkerCheckpoint { .. }, Event::MarkersApproved) => Phase::FinishCheckpoint,
+            (Phase::FinishCheckpoint, Event::OperatorFixed { commit }) => {
+                self.record_optional_commit(commit, CommitOrigin::OperatorFix);
+                Phase::FinishCheckpoint
+            }
+            (
+                Phase::FinishCheckpoint,
+                Event::BranchKept | Event::MergedIntoMainline { .. } | Event::BranchPushed { .. },
+            ) => Phase::Done,
             (phase, Event::UsageRecorded { tier, usage }) if is_live(phase) => {
                 self.usage.record(*tier, *usage);
                 phase.clone()
@@ -727,18 +804,84 @@ impl Session {
                 task: *task,
                 replan: replan.clone(),
             },
-            &Phase::ResettingTask { task } => Effect::ResetTask { task },
+            &Phase::ResettingTask { task } | &Phase::SkippingTask { task } => {
+                Effect::ResetTask { task }
+            }
             Phase::CheckingMarkers => Effect::CheckMarkers,
             Phase::MarkerCheckpoint { remaining } => Effect::ShowMarkerCheckpoint {
                 remaining: remaining.clone(),
             },
-            Phase::Done | Phase::Stopped => Effect::EndSession,
+            Phase::FinishCheckpoint => Effect::ShowFinishCheckpoint,
+            Phase::Done | Phase::Stopped | Phase::Aborted => Effect::EndSession,
         };
         vec![effect]
     }
 
     fn task_count(&self) -> usize {
         self.plan.as_ref().map_or(0, |plan| plan.tasks.len())
+    }
+
+    fn next_task(&self, task: usize) -> Phase {
+        if task + 1 < self.task_count() {
+            Phase::Scaffolding {
+                task: task + 1,
+                feedback: None,
+            }
+        } else {
+            Phase::CheckingMarkers
+        }
+    }
+
+    fn replanning(&self, task: usize, cause: RevisionCause) -> Result<Phase, ApplyError> {
+        if !self.may_replan(task) {
+            return Err(ApplyError::ReplanUsed { task });
+        }
+        Ok(Phase::Replanning {
+            task,
+            cause,
+            feedback: None,
+        })
+    }
+
+    fn retry_with_hint(
+        &mut self,
+        task: usize,
+        cause: RevisionCause,
+        tier: Tier,
+        hint: &str,
+    ) -> Result<Phase, ApplyError> {
+        let failed_unit = cause.work_unit();
+        if tier == Tier::Writer && failed_unit.is_none() {
+            return Err(ApplyError::NoFailedWorkUnit);
+        }
+        let next = match (tier, failed_unit) {
+            (Tier::Writer, Some(failed)) => self.write_again(task, failed),
+            (Tier::Planner, _) => self.replanning(task, cause)?,
+            _ => Phase::Revising { task, cause },
+        };
+        self.clear_escalation_choices();
+        self.hint = Some(OperatorHint {
+            tier,
+            work_unit: failed_unit,
+            text: hint.to_owned(),
+        });
+        Ok(next)
+    }
+
+    fn write_again(&mut self, task: usize, failed: WorkUnitId) -> Phase {
+        self.write_queue = self.queue_after(failed, &[failed]);
+        self.write_from(task, 0)
+    }
+
+    fn spend_hint(&mut self, tier: Tier) {
+        if self.hint.as_ref().is_some_and(|hint| hint.tier == tier) {
+            self.hint = None;
+        }
+    }
+
+    fn clear_escalation_choices(&mut self) {
+        self.hint = None;
+        self.stronger_writer = None;
     }
 
     /// Writes the queued Work Units from `unit` on, or checks the Task when none are left.
@@ -782,6 +925,7 @@ impl Session {
         self.work_units.clear();
         self.write_queue.clear();
         self.revisions.clear();
+        self.clear_escalation_choices();
     }
 
     /// The Human Operator's Checkpoint comes before anything goes to the Planner.
@@ -913,12 +1057,16 @@ pub(crate) fn is_rewind_target(phase: &Phase) -> bool {
             | Phase::EscalationCheckpoint { .. }
             | Phase::ReplanCheckpoint { .. }
             | Phase::MarkerCheckpoint { .. }
+            | Phase::FinishCheckpoint
     )
 }
 
 /// Started and not yet finished, so LLM calls can happen.
 fn is_live(phase: &Phase) -> bool {
-    !matches!(phase, Phase::NotStarted | Phase::Done | Phase::Stopped)
+    !matches!(
+        phase,
+        Phase::NotStarted | Phase::Done | Phase::Stopped | Phase::Aborted
+    )
 }
 
 fn first_duplicate(work_units: &[WorkUnit]) -> Option<WorkUnitId> {

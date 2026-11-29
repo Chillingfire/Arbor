@@ -1,8 +1,10 @@
 use arbor_config::ClarificationMode;
-use arbor_core::{Event, Plan, Request, Task, Tier, Usage, Usd, WorkUnit, WorkUnitId};
+use arbor_core::{
+    Event, Plan, PullRequestOutcome, Request, Task, Tier, Usage, Usd, WorkUnit, WorkUnitId,
+};
 use arbor_tui::{
     Confirmation, Focus, KeyOutcome, LogEntry, ReplyOutcome, SessionView, Status, StatusInfo, Tone,
-    TreeNode, UiState, WriterReplyRecord, describe, draw, tree_nodes,
+    TreeNode, UiState, WriterReplyRecord, describe, draw, event_tone, tree_nodes,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -51,7 +53,10 @@ fn events() -> Vec<Event> {
         Event::ScaffoldChecksPassed,
         Event::ScaffoldApproved,
         Event::SkeletonCommitted { commit: None },
-        Event::WorkUnitPassed { id: WorkUnitId(1) },
+        Event::WorkUnitPassed {
+            id: WorkUnitId(1),
+            model: None,
+        },
         Event::UsageRecorded {
             tier: Tier::Writer,
             usage: Usage {
@@ -73,7 +78,10 @@ fn events() -> Vec<Event> {
         Event::ScaffoldChecksPassed,
         Event::ScaffoldApproved,
         Event::SkeletonCommitted { commit: None },
-        Event::WorkUnitPassed { id: WorkUnitId(2) },
+        Event::WorkUnitPassed {
+            id: WorkUnitId(2),
+            model: None,
+        },
     ]
 }
 
@@ -491,5 +499,47 @@ fn a_rewind_puts_the_tree_back_and_keeps_the_abandoned_log_lines() {
     assert_eq!(
         view.session().usage().total().cost,
         Usd::from_dollars(0.002)
+    );
+}
+
+#[test]
+fn the_log_describes_how_a_session_ended() {
+    let mut finished = events();
+    finished.extend([
+        Event::BranchKept,
+        Event::MergedIntoMainline {
+            mainline: "main".into(),
+            commit: "0123456789".into(),
+            squashed: true,
+        },
+        Event::BranchPushed {
+            commit: "abcdef0123".into(),
+            squashed: false,
+            pull_request: PullRequestOutcome::Opened {
+                url: "https://github.com/o/r/pull/3".into(),
+            },
+        },
+        Event::BranchPushed {
+            commit: "abcdef0123".into(),
+            squashed: true,
+            pull_request: PullRequestOutcome::NotOpened {
+                reason: "gh isn't installed".into(),
+            },
+        },
+    ]);
+    let texts: Vec<_> = finished.iter().rev().take(4).map(describe).collect();
+    assert_eq!(
+        texts,
+        [
+            "Pushed abcdef0, squashed; the pull request wasn't opened: gh isn't installed",
+            "Pushed abcdef0 and opened https://github.com/o/r/pull/3",
+            "Merged into main as 0123456, squashed",
+            "Branch kept",
+        ]
+    );
+    let tones: Vec<_> = finished.iter().rev().take(4).map(event_tone).collect();
+    assert_eq!(
+        tones,
+        [Tone::Failure, Tone::Success, Tone::Success, Tone::Success]
     );
 }

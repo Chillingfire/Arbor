@@ -207,6 +207,8 @@ pub enum SessionStatus {
     Cancelled,
     Failed(String),
     Finished,
+    FinishedWithSkippedTasks(usize),
+    Aborted,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,12 +233,15 @@ impl SessionSummary {
     pub fn can_resume(&self) -> bool {
         let carries_on = !matches!(
             self.status,
-            SessionStatus::Running | SessionStatus::Finished
+            SessionStatus::Running
+                | SessionStatus::Finished
+                | SessionStatus::FinishedWithSkippedTasks(_)
+                | SessionStatus::Aborted
         );
         let phase_carries_on = self
             .phase
             .as_ref()
-            .is_some_and(|phase| !matches!(phase, Phase::Stopped));
+            .is_some_and(|phase| !matches!(phase, Phase::Stopped | Phase::Aborted));
         carries_on && phase_carries_on
     }
 
@@ -308,8 +313,12 @@ pub fn summarize(
 
 fn status_from_log(session: &Session, events: &[Event]) -> SessionStatus {
     match (session.phase(), events.last()) {
+        (Phase::Done, _) if !session.skipped_tasks().is_empty() => {
+            SessionStatus::FinishedWithSkippedTasks(session.skipped_tasks().len())
+        }
         (Phase::Done, _) => SessionStatus::Finished,
         (Phase::Stopped, _) => SessionStatus::Cancelled,
+        (Phase::Aborted, _) => SessionStatus::Aborted,
         (
             _,
             Some(Event::RunEnded {

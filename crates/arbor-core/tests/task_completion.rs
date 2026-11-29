@@ -1,8 +1,8 @@
 mod common;
 
 use arbor_core::{
-    ApplyError, CommitOrigin, Effect, Event, LeftoverMarker, MAX_REVISIONS, Phase, Revision,
-    RevisionCause, Session, SessionCommit, WorkUnitId,
+    ApplyError, CommitOrigin, Effect, Event, LeftoverMarker, MAX_REVISIONS, Phase,
+    PullRequestOutcome, Revision, RevisionCause, Session, SessionCommit, WorkUnitId, rewind_points,
 };
 use common::{plan, request, work_unit};
 
@@ -15,7 +15,10 @@ fn apply_all(session: &mut Session, events: &[Event]) -> Vec<Effect> {
 
 fn write_and_commit(id: u32, commit: &str) -> [Event; 2] {
     [
-        Event::WorkUnitPassed { id: WorkUnitId(id) },
+        Event::WorkUnitPassed {
+            id: WorkUnitId(id),
+            model: None,
+        },
         Event::WorkUnitCommitted {
             id: WorkUnitId(id),
             commit: commit.into(),
@@ -285,8 +288,8 @@ fn after_the_last_task_the_branch_is_checked_for_markers_before_finishing() {
     let effects = session
         .apply(&Event::MarkersChecked { remaining: vec![] })
         .unwrap();
-    assert_eq!(effects, [Effect::EndSession]);
-    assert!(session.is_done());
+    assert_eq!(effects, [Effect::ShowFinishCheckpoint]);
+    assert!(!session.is_done());
 }
 
 #[test]
@@ -328,7 +331,7 @@ fn the_session_cannot_finish_while_markers_remain() {
     session
         .apply(&Event::MarkersChecked { remaining: vec![] })
         .unwrap();
-    assert!(session.is_done());
+    assert_eq!(*session.phase(), Phase::FinishCheckpoint);
 }
 
 #[test]
@@ -341,8 +344,8 @@ fn approving_the_remaining_markers_as_they_are_finishes_the_session() {
         })
         .unwrap();
     let effects = session.apply(&Event::MarkersApproved).unwrap();
-    assert_eq!(effects, [Effect::EndSession]);
-    assert!(session.is_done());
+    assert_eq!(effects, [Effect::ShowFinishCheckpoint]);
+    assert!(!session.is_done());
 }
 
 #[test]
@@ -365,4 +368,105 @@ fn markers_approved_round_trips_through_json() {
         serde_json::from_str::<Event>(&json).unwrap(),
         Event::MarkersApproved
     );
+}
+
+#[test]
+fn a_clean_marker_check_waits_at_the_finish_checkpoint() {
+    let mut session = at_task_checks(&["A"]);
+    session.apply(&Event::TaskChecksPassed).unwrap();
+    session
+        .apply(&Event::MarkersChecked { remaining: vec![] })
+        .unwrap();
+    assert_eq!(*session.phase(), Phase::FinishCheckpoint);
+    assert_eq!(session.pending(), [Effect::ShowFinishCheckpoint]);
+}
+
+#[test]
+fn approving_leftover_markers_still_waits_at_the_finish_checkpoint() {
+    let mut session = at_task_checks(&["A"]);
+    session.apply(&Event::TaskChecksPassed).unwrap();
+    session
+        .apply(&Event::MarkersChecked {
+            remaining: vec![leftover("src/main.rs", 12)],
+        })
+        .unwrap();
+    session.apply(&Event::MarkersApproved).unwrap();
+    assert_eq!(*session.phase(), Phase::FinishCheckpoint);
+}
+
+fn at_finish_checkpoint() -> Session {
+    let mut session = at_task_checks(&["A"]);
+    session.apply(&Event::TaskChecksPassed).unwrap();
+    session
+        .apply(&Event::MarkersChecked { remaining: vec![] })
+        .unwrap();
+    session
+}
+
+#[test]
+fn keeping_merging_or_pushing_finishes_the_session() {
+    let endings = [
+        Event::BranchKept,
+        Event::MergedIntoMainline {
+            mainline: "main".into(),
+            commit: "m1".into(),
+            squashed: true,
+        },
+        Event::BranchPushed {
+            commit: "p1".into(),
+            squashed: false,
+            pull_request: PullRequestOutcome::Opened {
+                url: "https://github.com/o/r/pull/1".into(),
+            },
+        },
+    ];
+    for ending in endings {
+        let mut session = at_finish_checkpoint();
+        let effects = session.apply(&ending).unwrap();
+        assert_eq!(effects, [Effect::EndSession]);
+        assert!(session.is_done());
+    }
+}
+
+#[test]
+fn an_operator_fix_at_the_finish_checkpoint_is_recorded_and_waits_again() {
+    let mut session = at_finish_checkpoint();
+    let effects = session.apply(&fixed(Some("f1"))).unwrap();
+    assert_eq!(effects, [Effect::ShowFinishCheckpoint]);
+    assert_eq!(*session.phase(), Phase::FinishCheckpoint);
+    let operator_fixes: Vec<_> = session
+        .commits()
+        .iter()
+        .filter(|commit| commit.origin == CommitOrigin::OperatorFix)
+        .map(|commit| commit.hash.as_str())
+        .collect();
+    assert_eq!(operator_fixes, ["f1"]);
+}
+
+#[test]
+fn the_finish_checkpoint_is_a_rewind_point() {
+    let mut events = common::full_session_events();
+    events.pop();
+    let points = rewind_points(&events).unwrap();
+    assert_eq!(
+        points.last().map(|point| point.phase.clone()),
+        Some(Phase::FinishCheckpoint)
+    );
+}
+
+#[test]
+fn the_push_outcome_round_trips_through_json() {
+    let event = Event::BranchPushed {
+        commit: "p1".into(),
+        squashed: true,
+        pull_request: PullRequestOutcome::NotOpened {
+            reason: "gh isn't installed".into(),
+        },
+    };
+    let json = serde_json::to_string(&event).unwrap();
+    assert_eq!(
+        json,
+        r#"{"type":"branch_pushed","commit":"p1","squashed":true,"pull_request":{"kind":"not_opened","reason":"gh isn't installed"}}"#
+    );
+    assert_eq!(serde_json::from_str::<Event>(&json).unwrap(), event);
 }

@@ -34,6 +34,8 @@ pub enum Checkpoint {
         may_replan: bool,
         /// The Checks' output when the Human Operator's last fix didn't pass them.
         failed_fix: Option<String>,
+        later_tasks: Vec<String>,
+        stronger_writer: Option<StrongerWriterOffer>,
     },
     /// The Tasks the Planner would put in place of the failed one. Decided like a Plan.
     Replan {
@@ -45,12 +47,33 @@ pub enum Checkpoint {
     Markers {
         remaining: Vec<LeftoverMarker>,
     },
+    Finish {
+        branch: String,
+        mainline: String,
+        can_push: bool,
+        gh_installed: bool,
+        squash_subject: String,
+        markers_at_tip: Vec<LeftoverMarker>,
+        refusal: Option<String>,
+    },
+    OpenPullRequest {
+        branch: String,
+        mainline: String,
+        title: String,
+    },
     /// The Session has spent its Budget Cap, so no new model call starts until the Human Operator
     /// raises the cap or stops.
     Budget {
         cap: Usd,
         spent: Usd,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StrongerWriterOffer {
+    pub model: String,
+    pub cost_per_attempt: Usd,
+    pub max_attempts: usize,
 }
 
 /// The Human Operator's choice at a [`Checkpoint`].
@@ -63,14 +86,27 @@ pub enum Decision {
     /// The same Tier runs again with this feedback.
     Reject(String),
     EditPlan(Plan),
-    /// At an Escalation or Marker Checkpoint: the Human Operator fixed the work by hand in the
+    /// At an Escalation, Marker or Finish Checkpoint: the Human Operator fixed the work by hand in the
     /// worktree, so Arbor checks the fix and commits it.
     Fixed,
     /// At an Escalation Checkpoint only: send the failed Task to the Planner.
     Replan,
+    RetryWithHint {
+        tier: Tier,
+        hint: String,
+    },
+    RetryWithStrongerWriter,
+    Skip,
+    Abort,
     /// End the run here, keeping the branch and worktree as they are. At the Budget Checkpoint
     /// this stops the Session for good.
     Stop,
+    MergeIntoMainline {
+        squash: bool,
+    },
+    PushBranch {
+        squash: bool,
+    },
     /// At the Budget Checkpoint only: carry on with this cap, which must be above what the
     /// Session has spent, or with no cap.
     SetBudgetCap(Option<Usd>),
@@ -89,8 +125,9 @@ pub trait Operator {
 }
 
 /// Approves every Checkpoint as it is and answers no questions, for runs nobody is watching, such
-/// as the end-to-end tests and `xtask eval`. It stops at an Escalation, leftover Markers and the
-/// Budget Cap, which only the Human Operator can settle.
+/// as the end-to-end tests and `xtask eval`. It keeps the branch at the Finish Checkpoint, never
+/// merging or pushing, and stops at an Escalation, leftover Markers and the Budget Cap, which only
+/// the Human Operator can settle.
 pub struct ApproveEverything;
 
 impl Operator for ApproveEverything {
@@ -99,6 +136,7 @@ impl Operator for ApproveEverything {
             Checkpoint::Escalation { .. }
             | Checkpoint::Markers { .. }
             | Checkpoint::Budget { .. } => Decision::Stop,
+            Checkpoint::OpenPullRequest { .. } => Decision::Reject(String::new()),
             _ => Decision::Approve,
         };
         Box::pin(async move { decision })

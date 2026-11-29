@@ -65,13 +65,26 @@ Check each count their own.
 
 When a failure has used up its Revisions, or a Revision reports that the fix needs a shared
 signature or type that other Work Units depend on, the work goes to the Escalation Checkpoint. The
-operator has three moves:
+operator has these moves:
 
 - Fix it by hand in the worktree. Arbor runs the Checks, and if the fix passes, commits it. The Work
   Unit it fixes loses its Markers, as when a Writer's code passes. If the fix fails the Checks, the
   operator is told and can try again.
 - Send the Task to the Planner for a Replan. This is offered only once per Task.
-- Stop, keeping the branch and worktree.
+- Send a hint (`h`). The Tier you pick, the Writer, the Scaffolder or the Planner, runs again with
+  the hint added to its inputs. `Tab` picks the Tier. The Writer is offered only for a failed Work
+  Unit, and the Planner only while the Task still has its Replan.
+- Retry with a stronger model (`m`). The failed Work Unit is written again by the Scaffolder's model,
+  with the same Context Pack and a Failure Brief. The modal shows its estimated cost first. It is
+  not offered for a failed Task Check, which has no single Work Unit to write.
+- Skip the Task (`k`). Its work is reset and the Session goes on with the next Task. The Session then
+  ends as finished with skipped Tasks, because its branch lacks part of the Request. Arbor asks for
+  Enter or `y` first.
+- Abort the Session (`x`). The Session ends for good, keeping the branch and worktree. Only a Rewind
+  carries it on. Arbor asks for Enter or `y` first.
+- Stop (`s`), keeping the branch and worktree.
+
+Esc hides the modal so the operator can look around, and `c` brings it back.
 
 ## Replan
 
@@ -99,9 +112,15 @@ Arbor has these:
 
 A rejected Plan or Skeleton runs the same Tier again with the feedback added to the prompt.
 
-## The Failure Brief (planned)
+## The Failure Brief
 
-The Failure Brief is not built yet. The idea is that when the operator retries a failed Work Unit with
-a stronger model, Arbor assembles a short summary of the failures, mechanically, from the event log.
-The room it may use would be set by `failure_brief_tokens`, on top of the Writer Cap. Nothing reads
-that setting today.
+When the operator retries a failed Work Unit with a stronger model, Arbor assembles a short summary
+of the failures, mechanically, with no model call. `failure_brief` in
+`crates/arbor-tiers/src/failure_brief.rs` builds it from the latest error, the Scaffolder's
+diagnoses and what a Missing Response said was lacking. The room it may use is set by
+`failure_brief_tokens`, on top of the Writer Cap. When the brief is too long, the error, which is the
+longest part, is trimmed. The Writer gets the brief after the Work Unit, outside the Writer Cap. A
+hint sent to any Tier is added to that Tier's inputs the same way.
+
+The retry is logged as a `StrongerWriterRequested` event with the model, so the log
+shows which Work Units a stronger model wrote.

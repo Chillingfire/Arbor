@@ -11,30 +11,37 @@ mod store;
 use std::fmt;
 use std::io::Write;
 
-use arbor_config::Config;
+use arbor_config::{Config, RoleConfig, max_temperature};
 use arbor_core::{
-    ClarificationMode, Effect, Event, EventLog, Phase, Plan, Request, RevisionCause, RunOutcome,
-    Session, Task, Tier, Usd, WorkUnit, WorkUnitId,
+    ClarificationMode, Effect, Event, EventLog, LeftoverMarker, Phase, Plan, PullRequestOutcome,
+    Request, RevisionCause, RunOutcome, Session, StrongerWriter, Task, Tier, Usd, WorkUnit,
+    WorkUnitFailure, WorkUnitId,
 };
-use arbor_git::{CommitId, CommitMessage, Mainline, Worktree};
+use arbor_git::{
+    CommitId, CommitMessage, GhCli, GhRunner, Mainline, PullRequest, RemoteApproval, Worktree,
+    gh_installed, github_repository, open_pull_request,
+};
 use arbor_llm::{LlmClient, ModelInfo};
 use arbor_prompts::{
     Conventions, PlannerInputs, Prompts, ReplanInputs, RevisionInputs, ScaffolderInputs,
-    WriterInputs,
+    WriterInputs, estimate_tokens,
 };
 use arbor_tiers::{
-    Agent, Attempt, AttemptError, AttemptOutcome, MARKER_FIX_SUBJECT, Outcome, PlannerRun,
-    Rejection, ReplanRun, RevisionRun, ScaffolderRun, TASK_FIX_SUBJECT, Writer, WriterError,
-    WriterRun, check_markers, check_operator_fix, commit_operator_fix, commit_revision,
-    commit_skeleton, discard_revision, reset_task, review_revision, run_task_check,
-    strip_work_unit_markers, task_diff, validate_plan,
+    Agent, Attempt, AttemptError, AttemptOutcome, MARKER_FIX_SUBJECT, MAX_WRITER_ATTEMPTS, Outcome,
+    PlannerRun, Rejection, ReplanRun, RevisionRun, ScaffolderRun, TASK_FIX_SUBJECT, Writer,
+    WriterError, WriterRun, check_markers, check_operator_fix, commit_operator_fix,
+    commit_revision, commit_skeleton, discard_revision, failure_brief, hint_input,
+    markers_at_commit, reset_task, review_revision, run_task_check, strip_work_unit_markers,
+    task_diff, validate_plan,
 };
 
 use arbor_tools::{CheckName, Tools, Toolset, run_check};
 pub use cleanup::{
     PruneReport, PrunedSession, branch_markers, delete_session, list_sessions, prune_sessions,
 };
-pub use operator::{ApproveEverything, Checkpoint, Decision, Operator, Pending};
+pub use operator::{
+    ApproveEverything, Checkpoint, Decision, Operator, Pending, StrongerWriterOffer,
+};
 pub use redo::resume_resets_worktree;
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -48,20 +55,29 @@ pub use store::{
 pub enum SessionEnd {
     /// The Session finished: every Task is done and no Markers are left.
     Finished,
+    FinishedWithSkippedTasks {
+        skipped_tasks: Vec<usize>,
+    },
     /// The Human Operator stopped the Session at the Budget Checkpoint. The branch is kept.
     StoppedAtBudget,
+    Aborted,
     /// The Operator stopped the run at this Checkpoint, where the Session waits.
     NeedsOperator(Effect),
     /// A Tier ended its run without submitting, by escalating or asking questions.
-    TierStopped { tier: Tier, reason: String },
+    TierStopped {
+        tier: Tier,
+        reason: String,
+    },
     /// The Scaffold Check failed on a Skeleton the Scaffolder had already checked.
-    ScaffoldChecksFailed { check_output: String },
+    ScaffoldChecksFailed {
+        check_output: String,
+    },
 }
 
 impl SessionEnd {
     pub fn run_outcome(&self) -> Option<RunOutcome> {
         match self {
-            Self::Finished => None,
+            Self::Finished | Self::FinishedWithSkippedTasks { .. } | Self::Aborted => None,
             Self::StoppedAtBudget | Self::NeedsOperator(_) => Some(RunOutcome::Cancelled),
             Self::TierStopped { tier, reason } => Some(RunOutcome::Failed {
                 reason: format!("the {tier:?} {reason}"),
@@ -156,6 +172,7 @@ pub struct Autopilot<'a> {
     event_log: Option<EventLog<Box<dyn Write + 'a>>>,
     observer: Option<Box<dyn FnMut(AutopilotUpdate) + 'a>>,
     operator: Box<dyn Operator + 'a>,
+    gh: Box<dyn GhRunner + 'a>,
 }
 
 impl<'a> Autopilot<'a> {
@@ -184,7 +201,13 @@ impl<'a> Autopilot<'a> {
             event_log: None,
             observer: None,
             operator: Box::new(ApproveEverything),
+            gh: Box::new(GhCli::default()),
         })
+    }
+
+    pub fn with_gh(mut self, gh: impl GhRunner + 'a) -> Self {
+        self.gh = Box::new(gh);
+        self
     }
 
     /// Sends each Checkpoint and each Tier's questions to `operator` instead of approving them.
@@ -261,7 +284,10 @@ impl<'a> Autopilot<'a> {
     }
 
     pub fn record_run_end(&mut self, outcome: RunOutcome) -> Result<(), AutopilotError> {
-        if matches!(self.session.phase(), Phase::NotStarted | Phase::Done) {
+        if matches!(
+            self.session.phase(),
+            Phase::NotStarted | Phase::Done | Phase::Aborted
+        ) {
             return Ok(());
         }
         self.apply(Event::RunEnded { outcome }).map(drop)
@@ -368,9 +394,18 @@ impl<'a> Autopilot<'a> {
             Effect::ShowMarkerCheckpoint { remaining } => {
                 return self.checkpoint(Checkpoint::Markers { remaining }).await;
             }
+            Effect::ShowFinishCheckpoint => return self.finish().await,
             Effect::ShowBudgetCheckpoint => vec![self.budget_checkpoint().await?],
             Effect::EndSession if *self.session.phase() == Phase::Stopped => {
                 return Ok(Step::End(SessionEnd::StoppedAtBudget));
+            }
+            Effect::EndSession if *self.session.phase() == Phase::Aborted => {
+                return Ok(Step::End(SessionEnd::Aborted));
+            }
+            Effect::EndSession if !self.session.skipped_tasks().is_empty() => {
+                return Ok(Step::End(SessionEnd::FinishedWithSkippedTasks {
+                    skipped_tasks: self.session.skipped_tasks().to_vec(),
+                }));
             }
             Effect::EndSession => return Ok(Step::End(SessionEnd::Finished)),
         };
@@ -403,24 +438,250 @@ impl<'a> Autopilot<'a> {
             (Checkpoint::Scaffold { .. }, Decision::Approve) => Event::ScaffoldApproved,
             (Checkpoint::Revision { .. }, Decision::Approve) => Event::RevisionApproved,
             (Checkpoint::Markers { .. }, Decision::Approve) => Event::MarkersApproved,
-            (Checkpoint::Markers { .. }, Decision::Fixed) => {
-                let message = CommitMessage::new(MARKER_FIX_SUBJECT)
-                    .map_err(failed("committing the Marker fix"))?;
-                commit_operator_fix(self.worktree, &message)
-                    .map_err(failed("committing the Marker fix"))?
-            }
+            (Checkpoint::Markers { .. }, Decision::Fixed) => self.commit_marker_fix()?,
             (_, decision) => return Err(misplaced(&checkpoint, &decision)),
         };
         Ok(Step::Events(vec![decided]))
     }
 
-    /// Asks the Operator at the Escalation Checkpoint until they send the Task to the Planner,
-    /// stop, or fix it by hand in a way that passes the Checks.
+    fn commit_marker_fix(&self) -> Result<Event, AutopilotError> {
+        let message =
+            CommitMessage::new(MARKER_FIX_SUBJECT).map_err(failed("committing the Marker fix"))?;
+        commit_operator_fix(self.worktree, &message).map_err(failed("committing the Marker fix"))
+    }
+
+    async fn finish(&mut self) -> Result<Step, AutopilotError> {
+        let mut refusal = None;
+        loop {
+            let checkpoint = self.finish_checkpoint(refusal.take());
+            let attempted = match self.operator.decide(&checkpoint).await {
+                Decision::Approve => return Ok(Step::Events(vec![Event::BranchKept])),
+                Decision::Fixed => return Ok(Step::Events(vec![self.commit_marker_fix()?])),
+                Decision::Stop => return Ok(self.stopped_here()),
+                Decision::MergeIntoMainline { squash } => self.merge(squash),
+                Decision::PushBranch { squash } => match self.push(squash) {
+                    Ok(pushed) => {
+                        let finished = self.offer_pull_request(pushed).await?;
+                        return Ok(Step::Events(vec![finished]));
+                    }
+                    Err(reason) => Err(reason),
+                },
+                decision => return Err(misplaced(&checkpoint, &decision)),
+            };
+            match attempted {
+                Ok(finished) => return Ok(Step::Events(vec![finished])),
+                Err(reason) => refusal = Some(reason),
+            }
+        }
+    }
+
+    fn finish_checkpoint(&self, refusal: Option<String>) -> Checkpoint {
+        let (markers_at_tip, scan_failure) = match self.markers_at_tip() {
+            Ok(markers) => (markers, None),
+            Err(reason) => (Vec::new(), Some(reason)),
+        };
+        Checkpoint::Finish {
+            branch: self.worktree.branch().to_owned(),
+            mainline: self.mainline.name().to_owned(),
+            can_push: self.mainline.is_remote(),
+            gh_installed: gh_installed(&*self.gh, self.worktree.path()),
+            squash_subject: self.squash_message().map_or_else(
+                |_| self.worktree.branch().to_owned(),
+                |message| message.subject().to_owned(),
+            ),
+            markers_at_tip,
+            refusal: refusal.or(scan_failure),
+        }
+    }
+
+    fn markers_at_tip(&self) -> Result<Vec<LeftoverMarker>, String> {
+        let tip = self.worktree.head().map_err(|error| error.to_string())?;
+        let marker_lines = markers_at_commit(self.worktree, &tip, self.mainline)
+            .map_err(|error| format!("couldn't check the branch tip for Markers: {error}"))?;
+        Ok(marker_lines
+            .into_iter()
+            .map(|marker_line| LeftoverMarker {
+                file: marker_line.file,
+                line: marker_line.line,
+                text: marker_line.text,
+            })
+            .collect())
+    }
+
+    fn squash_message(&self) -> Result<CommitMessage, String> {
+        let branch_message = || CommitMessage::new(self.worktree.branch());
+        let Ok(plan) = self.session_plan() else {
+            return branch_message().map_err(|error| error.to_string());
+        };
+        let goal_subject = plan
+            .goal
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or_default();
+        let task_titles: Vec<String> = plan
+            .tasks
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !self.session.skipped_tasks().contains(index))
+            .map(|(_, task)| format!("- {}", task.title))
+            .collect();
+        CommitMessage::new(goal_subject)
+            .or_else(|_| branch_message())
+            .map(|message| {
+                message.with_description(&task_titles.join(
+                    "
+",
+                ))
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    fn refuse_markers(&self, commit: &CommitId) -> Result<(), String> {
+        let marker_lines = markers_at_commit(self.worktree, commit, self.mainline)
+            .map_err(|error| format!("couldn't check for Markers: {error}"))?;
+        if marker_lines.is_empty() {
+            return Ok(());
+        }
+        let first_lines: Vec<String> = marker_lines
+            .iter()
+            .take(3)
+            .map(|marker_line| format!("{}:{}", marker_line.file, marker_line.line))
+            .collect();
+        Err(format!(
+            "{} Marker lines remain in the branch (first at {}); remove them, or name their \
+             files in the mainline's Marker Allowlist",
+            marker_lines.len(),
+            first_lines.join(", ")
+        ))
+    }
+
+    fn merge(&self, squash: bool) -> Result<Event, String> {
+        let tip = self.worktree.head().map_err(|error| error.to_string())?;
+        self.refuse_markers(&tip)?;
+        let message = self.squash_message()?;
+        let merged = self
+            .worktree
+            .merge_into_mainline(self.mainline, squash, &message)
+            .map_err(|error| error.to_string())?;
+        Ok(Event::MergedIntoMainline {
+            mainline: self.mainline.name().to_owned(),
+            commit: merged.to_string(),
+            squashed: squash,
+        })
+    }
+
+    fn push(&self, squash: bool) -> Result<PushedBranch, String> {
+        let message = self.squash_message()?;
+        let commit = if squash {
+            self.worktree.squashed(self.mainline, &message)
+        } else {
+            self.worktree.head()
+        }
+        .map_err(|error| error.to_string())?;
+        self.refuse_markers(&commit)?;
+        self.worktree
+            .push(&commit, RemoteApproval::granted_by_operator())
+            .map_err(|error| error.to_string())?;
+        Ok(PushedBranch {
+            commit,
+            message,
+            squashed: squash,
+        })
+    }
+
+    async fn offer_pull_request(&mut self, pushed: PushedBranch) -> Result<Event, AutopilotError> {
+        let branch = self.worktree.branch().to_owned();
+        let mainline = self.mainline.name().to_owned();
+        let pull_request = if gh_installed(&*self.gh, self.worktree.path()) {
+            let checkpoint = Checkpoint::OpenPullRequest {
+                branch: branch.clone(),
+                mainline: mainline.clone(),
+                title: pushed.message.subject().to_owned(),
+            };
+            match self.operator.decide(&checkpoint).await {
+                Decision::Approve => {
+                    match self.open_pull_request(&pushed.commit, &pushed.message) {
+                        Ok(url) => PullRequestOutcome::Opened { url },
+                        Err(reason) => PullRequestOutcome::NotOpened { reason },
+                    }
+                }
+                Decision::Reject(_) | Decision::Stop => PullRequestOutcome::NotOpened {
+                    reason: format!(
+                        "the operator chose not to open a pull request for {branch} into {mainline}"
+                    ),
+                },
+                decision => return Err(misplaced(&checkpoint, &decision)),
+            }
+        } else {
+            PullRequestOutcome::NotOpened {
+                reason: format!(
+                    "gh isn't installed; open the pull request for {branch} into {mainline} by hand"
+                ),
+            }
+        };
+        Ok(Event::BranchPushed {
+            commit: pushed.commit.to_string(),
+            squashed: pushed.squashed,
+            pull_request,
+        })
+    }
+
+    fn open_pull_request(
+        &self,
+        commit: &CommitId,
+        message: &CommitMessage,
+    ) -> Result<String, String> {
+        let branch = self.worktree.branch();
+        let not_opened = |reason: String| {
+            format!(
+                "{branch} is pushed, but the pull request into {} wasn't opened: {reason}",
+                self.mainline.name()
+            )
+        };
+        self.refuse_markers(commit).map_err(not_opened)?;
+        let mut body = message.description().unwrap_or_default().to_owned();
+        if let Some(issue) = self.request().map_err(|error| error.message)?.issue {
+            body.push_str(&format!("\n\nCloses #{issue}"));
+        }
+        let repository = self
+            .worktree
+            .origin_url()
+            .ok()
+            .and_then(|origin_url| github_repository(&origin_url));
+        let pull_request = PullRequest {
+            repository: repository.as_deref(),
+            head: branch,
+            base: self.mainline.name(),
+            title: message.subject(),
+            body: body.trim(),
+        };
+        open_pull_request(
+            &*self.gh,
+            self.worktree.path(),
+            &pull_request,
+            RemoteApproval::granted_by_operator(),
+        )
+        .map_err(|error| not_opened(error.to_string()))
+    }
+
     async fn escalation(
         &mut self,
         task: usize,
         cause: RevisionCause,
     ) -> Result<Step, AutopilotError> {
+        let later_tasks: Vec<String> = self
+            .plan_tasks()?
+            .iter()
+            .skip(task + 1)
+            .map(|later| later.title.clone())
+            .collect();
+        let stronger_writer = match &cause {
+            RevisionCause::WorkUnitFailed(failure) => {
+                self.stronger_writer_offer(failure).await.ok()
+            }
+            RevisionCause::TaskChecksFailed { .. } => None,
+        };
         let mut failed_fix = None;
         loop {
             let checkpoint = Checkpoint::Escalation {
@@ -428,22 +689,83 @@ impl<'a> Autopilot<'a> {
                 cause: cause.clone(),
                 may_replan: self.session.may_replan(task),
                 failed_fix: failed_fix.take(),
+                later_tasks: later_tasks.clone(),
+                stronger_writer: stronger_writer.clone(),
             };
-            match self.operator.decide(&checkpoint).await {
+            let chosen = match self.operator.decide(&checkpoint).await {
                 Decision::Stop => return Ok(self.stopped_here()),
-                Decision::Replan if self.session.may_replan(task) => {
-                    return Ok(Step::Events(vec![Event::ReplanRequested]));
+                Decision::Replan if self.session.may_replan(task) => Event::ReplanRequested,
+                Decision::RetryWithHint { tier, hint } => Event::RetryWithHint { tier, hint },
+                Decision::RetryWithStrongerWriter if stronger_writer.is_some() => {
+                    let model = stronger_writer.clone().map(|offer| offer.model);
+                    Event::StrongerWriterRequested {
+                        model: model.unwrap_or_default(),
+                    }
                 }
+                Decision::Skip => Event::TaskSkipped,
+                Decision::Abort => Event::SessionAborted,
                 Decision::Fixed => match self.check_fix(&cause).await? {
-                    Some(check_output) => failed_fix = Some(check_output),
+                    Some(check_output) => {
+                        failed_fix = Some(check_output);
+                        continue;
+                    }
                     None => {
                         self.task_fix_checked = cause.work_unit().is_none();
-                        return Ok(Step::Events(vec![self.commit_fix(&cause)?]));
+                        self.commit_fix(&cause)?
                     }
                 },
                 decision => return Err(misplaced(&checkpoint, &decision)),
-            }
+            };
+            return Ok(Step::Events(vec![chosen]));
         }
+    }
+
+    async fn stronger_writer_offer(
+        &self,
+        failure: &WorkUnitFailure,
+    ) -> Result<StrongerWriterOffer, AutopilotError> {
+        let model = self.config.roles.scaffolder.model.clone();
+        let pricing = self.model(&model).await?.pricing;
+        let work_unit = self.work_unit(failure.id)?;
+        let prompt = self
+            .prompts
+            .writer(&WriterInputs {
+                work_unit: &work_unit,
+            })
+            .map_err(failed("rendering the Writer prompt"))?;
+        let brief = failure_brief(
+            failure,
+            self.session.revisions(),
+            self.config.failure_brief_tokens,
+        );
+        let input_tokens = estimate_tokens(&prompt.text()) + estimate_tokens(&brief);
+        let dollars = f64::from(input_tokens) * pricing.prompt
+            + f64::from(ESTIMATED_WRITER_REPLY_TOKENS) * pricing.completion;
+        Ok(StrongerWriterOffer {
+            model,
+            cost_per_attempt: Usd::from_dollars(dollars),
+            max_attempts: MAX_WRITER_ATTEMPTS,
+        })
+    }
+
+    fn escalation_notes(
+        &self,
+        id: WorkUnitId,
+        stronger: Option<&StrongerWriter>,
+    ) -> Option<String> {
+        let hint = self
+            .session
+            .hint_for(Tier::Writer, Some(id))
+            .map(hint_input);
+        let brief = stronger.map(|stronger| {
+            failure_brief(
+                &stronger.failure,
+                self.session.revisions(),
+                self.config.failure_brief_tokens,
+            )
+        });
+        let notes: Vec<String> = hint.into_iter().chain(brief).collect();
+        (!notes.is_empty()).then(|| notes.join("\n\n"))
     }
 
     /// The output of the first Check the Human Operator's fix fails, or `None` when it passes.
@@ -753,18 +1075,25 @@ impl<'a> Autopilot<'a> {
                 work_unit: &work_unit,
             })
             .map_err(failed("rendering the Writer prompt"))?;
-        let role = self.config.roles.writer.clone();
-        let supported_parameters = self.model(&role.model).await?.supported_parameters;
+        let stronger = self.session.stronger_writer(id).cloned();
+        let escalation_notes = self.escalation_notes(id, stronger.as_ref());
+        let role = match &stronger {
+            Some(stronger) => stronger_writer_role(&self.config.roles.scaffolder, &stronger.model),
+            None => self.config.roles.writer.clone(),
+        };
+        let model_id = role.model;
+        let supported_parameters = self.model(&model_id).await?.supported_parameters;
         let mut writer = WriterRun {
             prompt: &prompt,
             work_unit: &work_unit,
-            model: role.model.clone(),
+            model: model_id.clone(),
             temperature: role.temperature,
             supported_parameters,
             worktree: self.worktree.path(),
             checks: self.config.checks.clone(),
             cap_tokens: self.config.writer_cap_tokens,
             missing_response_allowed: self.session.may_send_missing_response(id),
+            escalation_notes,
         }
         .start();
         self.writer_runs.push(WriterRunAttempts {
@@ -776,7 +1105,7 @@ impl<'a> Autopilot<'a> {
             attempt_number += 1;
             self.working(
                 Some(Tier::Writer),
-                Some(&role.model),
+                Some(&model_id),
                 format!("Writing {id}, attempt {attempt_number}"),
             );
             let client = self.client;
@@ -808,7 +1137,11 @@ impl<'a> Autopilot<'a> {
             if let AttemptOutcome::Passed { commit, .. } = attempt.outcome {
                 // The Writer committed already, so `CommitWorkUnit` only records it.
                 self.passed_commit = Some(commit);
-                return Ok(Step::Events(vec![Event::WorkUnitPassed { id }, usage]));
+                let passed = Event::WorkUnitPassed {
+                    id,
+                    model: Some(attempt.model),
+                };
+                return Ok(Step::Events(vec![passed, usage]));
             }
             if let Some(failure) = writer.work_unit_failure() {
                 return Ok(Step::Events(vec![Event::WorkUnitFailed { failure }, usage]));
@@ -845,6 +1178,10 @@ impl<'a> Autopilot<'a> {
         let plan = self.session_plan()?.clone();
         let work_units = self.session.work_units().to_vec();
         let earlier = self.session.revisions().to_vec();
+        let hint = self
+            .session
+            .hint_for(Tier::Scaffolder, None)
+            .map(str::to_owned);
         let diff = task_diff(self.worktree, self.session.task_commits())
             .map_err(failed("reading the Task diff"))?;
         let mode = self.clarification_mode()?;
@@ -879,6 +1216,7 @@ impl<'a> Autopilot<'a> {
             task_work_units: &work_units,
             first_new_id: self.session.next_work_unit_id(),
             tool_call_budget: self.config.revision_tool_call_budget,
+            hint: hint.as_deref(),
         }
         .start()
         .map_err(failed("starting the Revision"))?;
@@ -910,6 +1248,10 @@ impl<'a> Autopilot<'a> {
         let request = self.request()?;
         let plan = self.session_plan()?.clone();
         let revisions = self.session.revisions().to_vec();
+        let hint = self
+            .session
+            .hint_for(Tier::Planner, None)
+            .map(str::to_owned);
         let diff = task_diff(self.worktree, self.session.task_commits())
             .map_err(failed("reading the Task diff"))?;
         let mode = self.clarification_mode()?;
@@ -936,6 +1278,7 @@ impl<'a> Autopilot<'a> {
             clarification_mode: mode,
             tools: self.tools(Toolset::Planner),
             feedback: feedback.as_deref(),
+            hint: hint.as_deref(),
         }
         .start()
         .map_err(failed("starting the Replan"))?;
@@ -1021,6 +1364,15 @@ impl<'a> Autopilot<'a> {
     }
 }
 
+const ESTIMATED_WRITER_REPLY_TOKENS: u32 = 1_000;
+
+fn stronger_writer_role(scaffolder: &RoleConfig, model: &str) -> RoleConfig {
+    RoleConfig {
+        model: model.to_owned(),
+        temperature: scaffolder.temperature.clamp(0.0, max_temperature(model)),
+    }
+}
+
 fn misplaced(checkpoint: &Checkpoint, decision: &Decision) -> AutopilotError {
     AutopilotError {
         step: "reading the Operator's decision",
@@ -1028,7 +1380,38 @@ fn misplaced(checkpoint: &Checkpoint, decision: &Decision) -> AutopilotError {
     }
 }
 
+struct PushedBranch {
+    commit: CommitId,
+    message: CommitMessage,
+    squashed: bool,
+}
+
 enum Submitted<T> {
     Accepted(T, Event),
     Stopped(SessionEnd),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scaffolder(temperature: f64) -> RoleConfig {
+        RoleConfig {
+            model: "openai/gpt-6".to_owned(),
+            temperature,
+        }
+    }
+
+    #[test]
+    fn a_stronger_writer_takes_the_scaffolders_temperature_with_its_model() {
+        let role = stronger_writer_role(&scaffolder(1.5), "openai/gpt-6");
+        assert_eq!(role.model, "openai/gpt-6");
+        assert_eq!(role.temperature, 1.5);
+    }
+
+    #[test]
+    fn a_stronger_writer_temperature_stays_in_its_models_range() {
+        let role = stronger_writer_role(&scaffolder(1.5), "anthropic/claude-sonnet-5.5");
+        assert_eq!(role.temperature, 1.0);
+    }
 }

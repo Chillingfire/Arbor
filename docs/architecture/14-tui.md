@@ -60,7 +60,17 @@ Tier's questions.
 - Scaffold and Revision modals show each Work Unit's spec, with assumptions highlighted, so the
   operator can check them before approving.
 - The Plan modal also takes `e`, which edits the Plan by hand. See Plan editing below.
-- Escalation, Marker and Budget modals each offer their own set of choices.
+- The Escalation modal offers `f` (I fixed it), `h` (hint), `m` (stronger model), `p` (replan), `k`
+  (skip), `x` (abort) and `s` (stop). Each is shown only when it applies. A skip or an abort asks for
+  Enter or `y` first, and any other key cancels. A hint opens a text box, and Tab picks which Tier
+  gets it.
+- Marker and Budget modals each offer their own set of choices.
+- The Finish Checkpoint modal shows the branch, the mainline and any Markers at the tip. `a` keeps the
+  branch, `m` merges, Space switches between a squash and a merge commit, and `p` (only with a remote)
+  asks to confirm a push only; any key but Enter or `y` backs out. A refusal is shown above the options.
+  After a push succeeds, a second Pull Request modal asks "Open a pull request for the branch into the
+  mainline?" with its own keys: `o` opens it and `n` leaves it. Enter and `y` do nothing there, so the
+  key that confirmed the push cannot also approve the pull request.
 - The Questions modal shows the Tier's questions and takes the operator's answers.
 
 Esc hides a modal so the operator can look around the Session, and `c` brings it back. The confirm
@@ -94,7 +104,8 @@ Markers left at the branch tip and the branch. At startup Arbor prunes the Sessi
 - `r` resumes a Session. Resuming redoes its unfinished step from the last commit, so when its
   worktree has uncommitted changes Arbor asks first, and Ctrl+R discards them and resumes. A
   running Session, or one whose log cannot be replayed, can be neither resumed nor rewound. A
-  Session that finished or stopped at the Budget Cap can only be rewound.
+  Session that finished, finished with skipped Tasks, was aborted or stopped at the Budget Cap can
+  only be rewound.
 - `w` lists the Checkpoints a Session can be rewound to. Up and down and Enter pick one, and Ctrl+R
   rewinds the worktree to it and resumes. The work done since is discarded, and the event log keeps
   its transcript.
