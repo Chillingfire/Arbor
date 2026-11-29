@@ -107,4 +107,17 @@ pub enum Event {
     },
     /// The Human Operator chose to stop at a budget Checkpoint.
     SessionStopped,
+    RunEnded {
+        outcome: RunOutcome,
+    },
+    Rewound {
+        event_count: usize,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RunOutcome {
+    Cancelled,
+    Failed { reason: String },
 }
