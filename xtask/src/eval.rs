@@ -389,7 +389,18 @@ async fn run_case(
             escalations.operator_stops = 1;
             (false, format!("stopped for the operator at {effect:?}"))
         }
+        Ok(SessionEnd::FinishedWithSkippedTasks { skipped_tasks }) => (
+            false,
+            format!(
+                "finished with skipped Tasks {:?}",
+                skipped_tasks
+                    .iter()
+                    .map(|task| task + 1)
+                    .collect::<Vec<_>>()
+            ),
+        ),
         Ok(SessionEnd::StoppedAtBudget) => (false, "stopped at the Budget Cap".to_owned()),
+        Ok(SessionEnd::Aborted) => (false, "aborted by the operator".to_owned()),
         Ok(SessionEnd::TierStopped { tier, reason }) => {
             escalations.operator_stops = 1;
             (false, format!("the {tier:?} stopped: {reason}"))

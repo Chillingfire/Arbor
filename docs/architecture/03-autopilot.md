@@ -62,7 +62,8 @@ fn answer<'a>(&'a mut self, tier: Tier, questions: &'a str) -> Pending<'a, Optio
 example in a TUI modal.
 
 `Decision` is what the operator chose at a checkpoint: `Approve`, `ApproveTasks(order)`,
-`Reject(feedback)`, `EditPlan(plan)`, `Fixed`, `Replan`, `Stop` or `SetBudgetCap(cap)`.
+`Reject(feedback)`, `EditPlan(plan)`, `Fixed`, `Replan`, `RetryWithHint { tier, hint }`,
+`RetryWithStrongerWriter`, `Skip`, `Abort`, `Stop` or `SetBudgetCap(cap)`.
 `clarification_mode_change` reports a Clarification Mode switch the operator made since the last
 call; the Autopilot asks before each Planner and Scaffolder run. `checkpoint` turns a
 `Decision` into the event that records it. A decision that does not fit the open checkpoint is an

@@ -34,6 +34,8 @@ pub enum Checkpoint {
         may_replan: bool,
         /// The Checks' output when the Human Operator's last fix didn't pass them.
         failed_fix: Option<String>,
+        later_tasks: Vec<String>,
+        stronger_writer: Option<StrongerWriterOffer>,
     },
     /// The Tasks the Planner would put in place of the failed one. Decided like a Plan.
     Replan {
@@ -53,6 +55,13 @@ pub enum Checkpoint {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StrongerWriterOffer {
+    pub model: String,
+    pub cost_per_attempt: Usd,
+    pub max_attempts: usize,
+}
+
 /// The Human Operator's choice at a [`Checkpoint`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
@@ -68,6 +77,13 @@ pub enum Decision {
     Fixed,
     /// At an Escalation Checkpoint only: send the failed Task to the Planner.
     Replan,
+    RetryWithHint {
+        tier: Tier,
+        hint: String,
+    },
+    RetryWithStrongerWriter,
+    Skip,
+    Abort,
     /// End the run here, keeping the branch and worktree as they are. At the Budget Checkpoint
     /// this stops the Session for good.
     Stop,
