@@ -7,7 +7,8 @@ use crate::revision::{
     MAX_REVISIONS, Revision, RevisionCause, RevisionRound, WorkUnitFailure, revisions_for,
 };
 use crate::types::{
-    CommitOrigin, LeftoverMarker, Plan, Replan, Request, SessionCommit, WorkUnit, WorkUnitId,
+    ClarificationMode, CommitOrigin, LeftoverMarker, Plan, Replan, Request, SessionCommit,
+    WorkUnit, WorkUnitId,
 };
 
 /// What the outer crates should do next.
@@ -291,6 +292,7 @@ pub struct Session {
     replanned: Vec<bool>,
     usage: UsageTotals,
     budget_cap: Option<Usd>,
+    clarification_mode: Option<ClarificationMode>,
 }
 
 impl Session {
@@ -327,6 +329,7 @@ impl Session {
         restored.usage = self.usage.clone();
         restored.budget_cap = self.budget_cap;
         restored.revision_checkpoints = self.revision_checkpoints;
+        restored.clarification_mode = self.clarification_mode;
         restored.highest_id = self.highest_id;
         Ok(restored)
     }
@@ -370,6 +373,10 @@ impl Session {
     /// A Writer may send one Missing Response per Work Unit; a later one costs a retry.
     pub fn may_send_missing_response(&self, id: WorkUnitId) -> bool {
         !self.missing_responses.contains(&id)
+    }
+
+    pub fn clarification_mode(&self) -> Option<ClarificationMode> {
+        self.clarification_mode
     }
 
     /// The lowest ID no Work Unit in the Session has used.
@@ -449,6 +456,10 @@ impl Session {
                     task: 0,
                     feedback: None,
                 }
+            }
+            (Phase::PlanCheckpoint, Event::PlanEdited { plan }) => {
+                self.plan = Some(plan.clone());
+                Phase::PlanCheckpoint
             }
             (Phase::PlanCheckpoint, Event::CheckpointRejected { feedback }) => Phase::Planning {
                 feedback: Some(feedback.clone()),
@@ -645,6 +656,10 @@ impl Session {
                     return Err(ApplyError::BudgetCapReached { cap, spent });
                 }
                 self.budget_cap = cap;
+                phase.clone()
+            }
+            (phase, &Event::ClarificationModeSet { mode }) if is_live(phase) => {
+                self.clarification_mode = Some(mode);
                 phase.clone()
             }
             (phase, &Event::RevisionCheckpointsSet { enabled }) if is_live(phase) => {

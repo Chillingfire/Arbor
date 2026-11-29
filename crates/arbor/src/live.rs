@@ -14,8 +14,10 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
-use arbor_config::{API_KEY_ENV, Config, ConfigError, Platform, load_api_key, user_config_path};
-use arbor_core::{Effect, Event, Phase, Request, RunOutcome, Tier};
+use arbor_config::{
+    API_KEY_ENV, ClarificationMode, Config, ConfigError, Platform, load_api_key, user_config_path,
+};
+use arbor_core::{Effect, Event, Phase, Plan, Request, RunOutcome, Session, Tier};
 use arbor_git::{Mainline, Repo, SESSIONS_DIR, SessionBranch, Worktree};
 use arbor_llm::OpenRouterClient;
 use arbor_session::{
@@ -34,6 +36,7 @@ use tokio::sync::oneshot;
 mod browsing;
 
 use crate::leaving::{self, StartedSession};
+use crate::plan_editor::{PlanEdit, edit_plan};
 use crate::startup;
 
 /// How often the screen redraws while waiting, so the spinner moves.
@@ -79,6 +82,7 @@ enum AwaitedReply {
 /// Session waits for the reply.
 struct ScreenOperator {
     sender: Sender<DriverMessage>,
+    mode_switches: Receiver<ClarificationMode>,
 }
 
 /// Without a screen left to reply, the Session waits until it is cancelled rather than go on
@@ -109,6 +113,10 @@ impl Operator for ScreenOperator {
         });
         Box::pin(screen_reply(replied))
     }
+
+    fn clarification_mode_change(&mut self) -> Option<ClarificationMode> {
+        self.mode_switches.try_iter().last()
+    }
 }
 
 /// The Session running behind the screen.
@@ -117,6 +125,7 @@ struct RunningSession {
     cancel: Option<oneshot::Sender<()>>,
     driver: JoinHandle<()>,
     awaited_reply: Option<AwaitedReply>,
+    mode_switches: Sender<ClarificationMode>,
     /// Set once the Session's branch and worktree exist.
     started: Option<StartedSession>,
 }
@@ -219,6 +228,7 @@ fn event_loop(
     }
     loop {
         run.follow(app);
+        app.ui_state.nothing_running = run.session.is_none();
         terminal.draw(|frame| app.draw(frame))?;
         let waiting_events = read_waiting_events()?;
         for (position, terminal_event) in waiting_events.iter().enumerate() {
@@ -235,7 +245,11 @@ fn event_loop(
             } else {
                 key
             };
-            if run.handle_key(app, project, key).is_break() {
+            let key_flow = run.handle_key(app, project, key);
+            if let Some(plan) = run.plan_to_edit.take() {
+                run.send_edited_plan(app, edit_plan(terminal, &plan)?);
+            }
+            if key_flow.is_break() {
                 app.view
                     .push_note("Stopping the Session before leaving…", Tone::Operator);
                 terminal.draw(|frame| app.draw(frame))?;
@@ -279,6 +293,7 @@ fn as_pasted(key: KeyEvent, focus: Focus) -> KeyEvent {
 #[derive(Default)]
 struct Run {
     session: Option<RunningSession>,
+    plan_to_edit: Option<Plan>,
     /// The Sessions that have ended, to warn about any left unfinished.
     started_sessions: Vec<StartedSession>,
 }
@@ -391,6 +406,8 @@ impl Run {
             ),
             KeyOutcome::Decided(decision) => self.send_decision(app, decision),
             KeyOutcome::Answered(answers) => self.send_answers(app, answers),
+            KeyOutcome::SwitchClarificationMode => self.switch_clarification_mode(app),
+            KeyOutcome::EditPlan(plan) => self.plan_to_edit = Some(plan),
             KeyOutcome::OpenBrowser => browsing::open(app, project),
             KeyOutcome::Browser(outcome) => {
                 let running_here = self.session.is_some();
@@ -400,6 +417,35 @@ impl Run {
             }
         }
         ControlFlow::Continue(())
+    }
+
+    fn send_edited_plan(&mut self, app: &mut App, plan_edit: PlanEdit) {
+        match plan_edit {
+            Ok(Some(edited)) => {
+                app.ui_state.modal = None;
+                self.send_decision(app, Decision::EditPlan(edited));
+            }
+            Ok(None) => app.view.push_note("The Plan is unchanged.", Tone::Progress),
+            Err(message) => app.view.push_note(message, Tone::Failure),
+        }
+    }
+
+    fn switch_clarification_mode(&mut self, app: &mut App) {
+        let mode = match app.status.clarification_mode {
+            ClarificationMode::Ask => ClarificationMode::Assume,
+            ClarificationMode::Assume => ClarificationMode::Ask,
+        };
+        app.status.clarification_mode = mode;
+        let applies_from = match &self.session {
+            Some(session) if session.mode_switches.send(mode).is_ok() => {
+                "the next Planner or Scaffolder run"
+            }
+            _ => "the next Session",
+        };
+        app.view.push_note(
+            format!("Clarification Mode {mode:?} from {applies_from}."),
+            Tone::Operator,
+        );
     }
 
     fn take_awaited_reply(&mut self) -> Option<AwaitedReply> {
@@ -504,10 +550,23 @@ fn start_session(app: &mut App, project: &Project, start: SessionStart) -> Optio
     };
     let (sender, messages) = mpsc::channel();
     let (cancel, cancelled) = oneshot::channel();
+    let (mode_switches, switched_modes) = mpsc::channel();
     let root = project.root.clone();
-    let config = project.config.clone();
+    let mut config = project.config.clone();
+    config.clarification_mode = app.status.clarification_mode;
+    if let SessionStart::Resume(resumed) = &start
+        && let Some(recorded_mode) = Session::replay(&resumed.events)
+            .ok()
+            .and_then(|session| session.clarification_mode())
+    {
+        app.status.clarification_mode = recorded_mode;
+    }
     let driver = thread::spawn(move || {
-        let ending = drive(&root, config, &api_key, start, &sender, cancelled);
+        let operator = ScreenOperator {
+            sender: sender.clone(),
+            mode_switches: switched_modes,
+        };
+        let ending = drive(&root, config, &api_key, start, operator, cancelled);
         let _ = sender.send(ending);
     });
     Some(RunningSession {
@@ -515,6 +574,7 @@ fn start_session(app: &mut App, project: &Project, start: SessionStart) -> Optio
         cancel: Some(cancel),
         driver,
         awaited_reply: None,
+        mode_switches,
         started: None,
     })
 }
@@ -524,10 +584,10 @@ fn drive(
     config: Config,
     api_key: &str,
     start: SessionStart,
-    sender: &Sender<DriverMessage>,
+    operator: ScreenOperator,
     cancelled: oneshot::Receiver<()>,
 ) -> DriverMessage {
-    try_drive(root, config, api_key, start, sender, cancelled)
+    try_drive(root, config, api_key, start, operator, cancelled)
         .unwrap_or_else(|message| DriverMessage::Ended(message, Tone::Failure))
 }
 
@@ -560,9 +620,10 @@ fn try_drive(
     config: Config,
     api_key: &str,
     start: SessionStart,
-    sender: &Sender<DriverMessage>,
+    operator: ScreenOperator,
     cancelled: oneshot::Receiver<()>,
 ) -> Result<DriverMessage, String> {
+    let sender = operator.sender.clone();
     let repo = Repo::open(root).map_err(|err| format!("Could not open the repository: {err}"))?;
     let mainline = repo
         .mainline(config.mainline.as_deref())
@@ -592,9 +653,6 @@ fn try_drive(
 
     let client = OpenRouterClient::new(api_key);
     let observer_sender = sender.clone();
-    let operator = ScreenOperator {
-        sender: sender.clone(),
-    };
     let mut autopilot = Autopilot::new(&worktree, &mainline, &client, config)
         .map_err(|err| err.to_string())?
         .with_operator(operator)
@@ -713,6 +771,7 @@ fn decision_note(decision: &Decision) -> String {
             )
         }
         Decision::Reject(feedback) => format!("Rejected the Checkpoint: {feedback}"),
+        Decision::EditPlan(_) => "Edited the Plan by hand.".to_owned(),
         Decision::Fixed => "Fixed it by hand; checking the fix.".to_owned(),
         Decision::Replan => "Sent the Task to the Planner.".to_owned(),
         Decision::Stop => "Stopped at the Checkpoint.".to_owned(),

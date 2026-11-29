@@ -13,8 +13,8 @@ use std::io::Write;
 
 use arbor_config::Config;
 use arbor_core::{
-    Effect, Event, EventLog, Phase, Plan, Request, RevisionCause, RunOutcome, Session, Task, Tier,
-    Usd, WorkUnit, WorkUnitId,
+    ClarificationMode, Effect, Event, EventLog, Phase, Plan, Request, RevisionCause, RunOutcome,
+    Session, Task, Tier, Usd, WorkUnit, WorkUnitId,
 };
 use arbor_git::{CommitId, CommitMessage, Mainline, Worktree};
 use arbor_llm::{LlmClient, ModelInfo};
@@ -27,7 +27,7 @@ use arbor_tiers::{
     Rejection, ReplanRun, RevisionRun, ScaffolderRun, TASK_FIX_SUBJECT, Writer, WriterError,
     WriterRun, check_markers, check_operator_fix, commit_operator_fix, commit_revision,
     commit_skeleton, discard_revision, reset_task, review_revision, run_task_check,
-    strip_work_unit_markers, task_diff,
+    strip_work_unit_markers, task_diff, validate_plan,
 };
 
 use arbor_tools::{CheckName, Tools, Toolset, run_check};
@@ -393,6 +393,13 @@ impl<'a> Autopilot<'a> {
                 Checkpoint::Plan { .. } | Checkpoint::Replan { .. },
                 Decision::ApproveTasks(task_order),
             ) => Event::PlanApproved { task_order },
+            (Checkpoint::Plan { .. }, Decision::EditPlan(plan)) => {
+                validate_plan(&plan).map_err(|problems| AutopilotError {
+                    step: "reading the edited Plan",
+                    message: problems,
+                })?;
+                Event::PlanEdited { plan }
+            }
             (Checkpoint::Scaffold { .. }, Decision::Approve) => Event::ScaffoldApproved,
             (Checkpoint::Revision { .. }, Decision::Approve) => Event::RevisionApproved,
             (Checkpoint::Markers { .. }, Decision::Approve) => Event::MarkersApproved,
@@ -465,6 +472,20 @@ impl<'a> Autopilot<'a> {
         }
         let message = CommitMessage::new(TASK_FIX_SUBJECT).map_err(failed("committing the fix"))?;
         commit_operator_fix(self.worktree, &message).map_err(failed("committing the fix"))
+    }
+
+    fn clarification_mode(&mut self) -> Result<ClarificationMode, AutopilotError> {
+        let current = self
+            .session
+            .clarification_mode()
+            .unwrap_or(self.config.clarification_mode);
+        match self.operator.clarification_mode_change() {
+            Some(mode) if mode != current => {
+                self.apply(Event::ClarificationModeSet { mode })?;
+                Ok(mode)
+            }
+            _ => Ok(current),
+        }
     }
 
     /// The settings from the config that the event log records, applied as the Session starts.
@@ -604,7 +625,7 @@ impl<'a> Autopilot<'a> {
     async fn plan(&mut self, feedback: Option<String>) -> Result<Step, AutopilotError> {
         let request = self.request()?;
         let rejected_plan = self.session.plan().cloned();
-        let mode = self.config.clarification_mode;
+        let mode = self.clarification_mode()?;
         let inputs = PlannerInputs {
             request: &request,
             clarification_mode: mode,
@@ -651,7 +672,7 @@ impl<'a> Autopilot<'a> {
     ) -> Result<Step, AutopilotError> {
         let request = self.request()?;
         let plan = self.session_plan()?.clone();
-        let mode = self.config.clarification_mode;
+        let mode = self.clarification_mode()?;
         let cap_tokens = self.config.writer_cap_tokens;
         let inputs = ScaffolderInputs {
             request: &request,
@@ -826,7 +847,7 @@ impl<'a> Autopilot<'a> {
         let earlier = self.session.revisions().to_vec();
         let diff = task_diff(self.worktree, self.session.task_commits())
             .map_err(failed("reading the Task diff"))?;
-        let mode = self.config.clarification_mode;
+        let mode = self.clarification_mode()?;
         let cap_tokens = self.config.writer_cap_tokens;
         let inputs = ScaffolderInputs {
             request: &request,
@@ -891,7 +912,7 @@ impl<'a> Autopilot<'a> {
         let revisions = self.session.revisions().to_vec();
         let diff = task_diff(self.worktree, self.session.task_commits())
             .map_err(failed("reading the Task diff"))?;
-        let mode = self.config.clarification_mode;
+        let mode = self.clarification_mode()?;
         let inputs = PlannerInputs {
             request: &request,
             clarification_mode: mode,

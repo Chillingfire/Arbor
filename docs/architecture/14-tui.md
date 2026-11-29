@@ -35,7 +35,7 @@ flowchart TB
   Clarification Mode and the models.
 
 Keys move focus with Tab, scroll with the arrows, fold Tasks with left and right, and quit with `q`.
-`b` opens the Session browser.
+`b` opens the Session browser and `m` switches the Clarification Mode.
 On the Tree pane, left and right fold and unfold a Task; on the Detail pane, they switch its Spec,
 Transcript and Diff tabs (`arbor-tui/src/input.rs`). The key hints for the focused pane sit under
 the prompt.
@@ -59,11 +59,28 @@ Tier's questions.
 - Plan and Replan modals list the Tasks, each kept or dropped, and let the operator reorder them.
 - Scaffold and Revision modals show each Work Unit's spec, with assumptions highlighted, so the
   operator can check them before approving.
+- The Plan modal also takes `e`, which edits the Plan by hand. See Plan editing below.
 - Escalation, Marker and Budget modals each offer their own set of choices.
 - The Questions modal shows the Tier's questions and takes the operator's answers.
 
 Esc hides a modal so the operator can look around the Session, and `c` brings it back. The confirm
 keys differ from the keys that ask, so a stray or doubled key press cannot stop a Session.
+
+## The Clarification Mode switch
+
+`m` outside the prompt switches the Clarification Mode between Ask and Assume, and the status bar
+shows the current mode. A running Session uses the new mode from its next Planner or Scaffolder
+run, which is also when the switch is recorded as an event, and otherwise the next Session starts
+with it. A resumed Session runs in the mode its event log recorded, and the status bar shows it.
+
+## Plan editing
+
+`e` at the Plan Checkpoint edits the Plan as TOML in the operator's own editor, taken from
+`$VISUAL`, then `$EDITOR`, then `notepad` on Windows or `vi` elsewhere. The TUI steps aside until the
+editor exits. An edit that parses and passes the Plan checks goes back to the Plan Checkpoint, which
+shows it again. An edit that changed nothing, or that cannot be used, leaves the modal open, with
+the reason noted in the TUI log. The editor opens on the Plan as the modal has it, with any Tasks
+already dropped or moved.
 
 ## The Session browser
 
