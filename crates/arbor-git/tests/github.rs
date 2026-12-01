@@ -1,8 +1,17 @@
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use arbor_git::{GhCli, IssueError, issue_request};
 use tempfile::tempdir;
 
+static GH_SPAWN: Mutex<()> = Mutex::new(());
+
+fn one_gh_spawn_at_a_time() -> MutexGuard<'static, ()> {
+    GH_SPAWN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 #[test]
 fn a_gh_that_is_not_installed_is_reported_as_such() {
+    let _spawn_lock = one_gh_spawn_at_a_time();
     let dir = tempdir().unwrap();
     let gh = GhCli::with_program(dir.path().join("no-such-gh"));
 
@@ -28,6 +37,7 @@ mod fake_gh {
 
     #[test]
     fn the_issue_json_gh_prints_becomes_the_request() {
+        let _spawn_lock = one_gh_spawn_at_a_time();
         let dir = tempdir().unwrap();
         let gh = script(
             dir.path(),
@@ -49,6 +59,7 @@ echo '{"title":"Fix it","body":"Now.","comments":[{"author":{"login":"ann"},"bod
 
     #[test]
     fn a_logged_out_gh_is_reported_as_unauthenticated() {
+        let _spawn_lock = one_gh_spawn_at_a_time();
         let dir = tempdir().unwrap();
         let gh = script(
             dir.path(),
