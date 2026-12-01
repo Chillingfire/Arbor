@@ -81,6 +81,19 @@ A Scaffolder's rework of a failed Work Unit's spec, Skeleton, or Context Pack, w
 **Replan**:
 A Planner's rework of a failed Task.
 
+**Decision Model**:
+An optional configured model that answers a Decision Point with a typed label and a confidence value. It is a role, not a Tier, and never replaces a Checkpoint.
+_Avoid_: Router, judge, fourth Tier
+
+**Decision Point**:
+A place in a Session where Arbor picks between fixed options: failure sorting, Triage, Context Pack trimming, or risk flags at a Checkpoint.
+
+**Fallback Rule**:
+The fixed rule a Decision Point uses when no Decision Model is configured, or when the model's answer is low-confidence, out of set, failed, or over its input cap.
+
+**Triage**:
+The Decision Point that labels a Request `trivial`, `standard`, `too-big`, or `ambiguous` before planning.
+
 **Missing Response**:
 A Writer's reply that names what its Context Pack lacked instead of returning code.
 _Avoid_: Insufficient context error
