@@ -2,7 +2,7 @@
 
 Working notes from the design grilling sessions. Once the grilling is finished, settled terms move into `CONTEXT.md` and settled decisions into `docs/adr/`.
 
-**Status:** Grilling complete; shared understanding confirmed on 2026-10-20. Terms are in `CONTEXT.md` and key decisions in `docs/adr/` (0001–0010). This log keeps the full detail.
+**Status:** Grilling complete; shared understanding confirmed on 2026-10-20. Terms are in `CONTEXT.md` and key decisions in `docs/adr/` (0001–0011). This log keeps the full detail.
 
 ## Concept
 
@@ -175,20 +175,35 @@ Work flows planning → scaffolding → code writing.
 6. **Prompt caching**: static parts come first (template → conventions → session inputs → transcript). Cache breakpoints (`cache_control` on Anthropic via OpenRouter) go after the conventions and on the growing transcript. The status bar shows cache-hit tokens separately.
 7. **Prompt evals**: a dev-only `xtask eval` runs fixed requests on sample repos with real models and reports pass rate, escalations, and cost per tier. It is run manually before changing default prompts, and results are saved for comparison.
 
-### Post-grilling TODO: decision model between Tiers
+### Round 6: Decision Model (#26, 2026-11-30)
 
-TODO: add a dedicated **decision model** at planning time or at the hand-offs between Tiers, e.g. [Jev from TypeSafe AI](https://letsdatascience.com/news/typesafe-ai-launches-jev-decision-model-889a38c0). Jev returns typed choices, scores, or probabilities with a confidence value, not text. It launched in early access in September 2026, and its speed and cost claims are only the vendor's own.
+This replaces the post-grilling TODO about a decision model between Tiers. Decision recorded in ADR-0011.
 
-Candidate decision points (not yet decided):
-- Routing a Work Unit to a Writer model by estimated difficulty.
-- Choosing the next step after a failure: retry, send a Missing Response, revise, or escalate.
-- Whether an ambiguity is worth an Ask in Clarification Mode.
-- Guardrail scoring of Writer output before running the Checks.
+1. **Role**: an optional **Decision Model**, a fourth configured role (`models.decision`), not a Tier. It never replaces a Checkpoint and never significantly changes the workflow: it may shorten a path, label a choice, or flag a risk, nothing more.
+2. **Model**: any OpenRouter model that supports `structured_outputs`/`response_format`. There is no default model and no Jev requirement: as of 2026-11-30 the public model list still shows only `typesafe/jev-router`, not `typesafe/jev-1.13`.
+3. **Enabling**: Arbor asks for the model name on first run. Declining stores `models.decision = "off"` in user config, and Arbor never asks again. It can be changed in config or the TUI. A one-line notice at session start says whether it's on. The model goes through the same cached probe as the other roles. If it fails, Arbor warns once and turns the feature off for the session instead of blocking.
+4. **One code path**: `arbor-core` always emits `Decide { point, inputs, fallback }` and waits for `DecisionMade { label, confidence, source }`. With no model, a `RuleDecider` answers with the **Fallback Rule**, today's fixed behaviour. With a model, the runner calls it and answers with `source: Model` or `source: Fallback`. The state machine has no branch for whether the model is on.
+5. **Fallback**: used on confidence below the threshold (0.7 by default, configurable per Decision Point), an out-of-set label, a failed call (never retried), or input over the 4k-token `decision_cap` (never truncated). Each fallback is logged with its reason.
+6. **Events**: decisions are events, so resume and Rewind reuse them without calling the model again. Decision costs get their own status-bar row and count toward the Budget Cap.
+7. **Prompts**: one template per Decision Point is compiled in, with overrides in `.arbor/prompts/decision-<scenario>.md`. The response schema is generated from serde enums with `schemars`.
+8. **Binding or advisory**: binding where the Fallback Rule is safe (failure sorting, Context Pack trimming), advisory where the operator sees it (Triage, risk flags).
+9. **Failure sorting** (binding): labels `writer-mistake` (retry), `missing-context` (Revision now), `spec-wrong` (Revision), `cross-unit-signature` (Planner), `environment-broken` (operator now). Labels only shorten the path. The limits (3 retries, 2 Revisions, 1 Replan, 1 Missing Response) stay hard ceilings. `no-progress` (the same normalised check error after a Revision) is a fixed check in core, not a model label.
+10. **Triage** (advisory):
+    - `trivial`: Arbor builds a one-Task Plan from the Request mechanically and shows it at the normal plan Checkpoint, tagged with the label and confidence, with a "plan it properly" action that runs the Planner.
+    - `too-big`: a modal suggests a split, with an option to continue anyway.
+    - `ambiguous`: in Ask mode, the Planner leads with questions. In Assume mode it's ignored.
+    - `standard`: the full pipeline.
+    - Triage never refuses a Request.
+11. **Context Pack trimming** (binding): when a Work Unit is over the Writer Cap, the model may drop only `helpful` snippets, never `required` ones. If the pack is still over the cap, it goes back to the Scaffolder as today. The scaffold Checkpoint lists the dropped snippets.
+12. **Risk flags** (advisory): only at the plan and scaffold Checkpoints. They're based on the submitted Plan or Work Units plus any assumptions recorded in Assume mode. They show as a short list in the modal and never block approval.
+13. **Eval**: `xtask eval` runs each sample with the `RuleDecider` and with the configured model, and reports the difference in calls, escalations, cost, and pass rate.
+14. **Out of scope**: Writer model routing by difficulty, choosing where to make changes (the agentic Tiers' job), and scoring Writer output before the Checks (the Checks are cheap and exact).
 
-Constraints to respect:
-- A decision model must never replace a Checkpoint. The Human Operator still approves at every Tier.
-- The target is the Jev model itself, `typesafe/jev-1.13` on OpenRouter (https://openrouter.ai/typesafe/jev-1.13), not `typesafe/jev-router`. Being on OpenRouter means it fits ADR-0007 (OpenRouter only). On 2026-10-20 the public `/api/v1/models` listing returned only `typesafe/jev-router`, probably because of early-access gating, so confirm `jev-1.13` can be called with a normal key when this is picked up. It would be a fourth configured role, not a Tier.
-- It needs a fallback when the model returns a label outside the valid set, or confidence is low.
+### Post-grilling TODO: model routing for the Planner and Scaffolder
+
+Low priority. Only the Writer's model changes during a Session today, through the operator's "retry with a stronger model". Possible later Decision Points, using the same `Decide` path:
+- Triage picks the Planner model, so a `standard` Request can use a cheaper Planner than a hard cross-cutting one.
+- A stronger Scaffolder model for Revision 2 after Revision 1 fails.
 
 ## Still to come
 
